@@ -3,6 +3,7 @@ import importlib
 import importlib.abc
 import importlib.machinery
 from contextlib import contextmanager, ExitStack
+import gc
 import linecache
 import os
 from pathlib import Path
@@ -14,7 +15,7 @@ import pdb
 import atexit
 import signal
 import threading
-from traceback import format_exception_only
+from traceback import format_exception_only, print_exc
 
 
 class ExitCallbacks:
@@ -152,7 +153,7 @@ def Within(filename, root):
     try:
         Path(filename).resolve().relative_to(root)
         return True
-    except (ValueError, TypeError):
+    except (OSError, RuntimeError, ValueError, TypeError):
         return False
 
 
@@ -176,29 +177,36 @@ class ProjectFinder(importlib.abc.MetaPathFinder):
         return None
 
 
-def Refresh(debugger):
-    pyplot = sys.modules.get('matplotlib.pyplot')
-    if pyplot is not None and getattr(pyplot.show, '_portable_nonblocking', False) is True:
-        # Old GUI timers must not call into the reset __main__ namespace.
-        pyplot.close('all')
+def DropProjectModules(debugger):
     root = debugger._portable_project_root
     protected = debugger._portable_initial_modules
     removed = []
     for name, module in list(sys.modules.items()):
         if name in protected or module is None:
             continue
-        filename = getattr(module, '__file__', None)
+        filename = getattr(module, '__dict__', {}).get('__file__')
         if filename and Within(filename, root) and str(filename).endswith(('.py', '.pyc')):
-            removed.append(name)
-    for name in sorted(removed, key=lambda name: name.count('.'), reverse=True):
-        module = sys.modules.pop(name, None)
+            removed.append((name, module))
+    for name, module in sorted(removed, key=lambda entry: entry[0].count('.'), reverse=True):
+        if sys.modules.get(name) is not module:
+            continue
+        sys.modules.pop(name, None)
         parent, separator, child = name.rpartition('.')
-        if separator and getattr(sys.modules.get(parent), child, None) is module:
-            delattr(sys.modules[parent], child)
+        parent_module = sys.modules.get(parent)
+        if separator and getattr(parent_module, '__dict__', {}).get(child) is module:
+            delattr(parent_module, child)
+
+
+def Refresh(debugger):
+    pyplot = sys.modules.get('matplotlib.pyplot')
+    if pyplot is not None and getattr(pyplot.show, '_portable_nonblocking', False) is True:
+        # Old GUI timers must not call into the reset __main__ namespace.
+        pyplot.close('all')
+    DropProjectModules(debugger)
     previous = getattr(debugger, '_portable_project_finder', None)
     if previous in sys.meta_path:
         sys.meta_path.remove(previous)
-    finder = ProjectFinder(root, protected)
+    finder = ProjectFinder(debugger._portable_project_root, debugger._portable_initial_modules)
     debugger._portable_project_finder = finder
     sys.meta_path.insert(0, finder)
     importlib.invalidate_caches()
@@ -206,6 +214,23 @@ def Refresh(debugger):
     linecache.clearcache()
     from checkpoints import Manager
     Manager.Reset()
+
+
+def ReleaseRunReferences(debugger):
+    """Detach debugger references after a run, with no live prompt to preserve."""
+    debugger.forget()
+    debugger.curframe_locals = None
+    debugger.botframe = debugger.stopframe = debugger.returnframe = None
+    completer = getattr(getattr(debugger, '_ptcomp', None), 'ipy_completer', None)
+    if completer is not None:
+        completer.namespace = {}
+        completer.global_namespace = {}
+    for name in ('_cachable_skip', '_cached_one_parent_frame_debuggerskip'):
+        clear = getattr(getattr(debugger, name, None), 'cache_clear', None)
+        if clear is not None:
+            clear()
+    # The native runner resets __main__ before calling run() again.
+    debugger._portable_collect_before_run = True
 
 
 def CancelRepeats(debugger):
@@ -255,6 +280,7 @@ def Install():
         return
     Pdb._portable_reload = True
     original_run = Pdb.do_run
+    original_run_code = Pdb.run
     original_set_break = Pdb.set_break
     original_interaction = Pdb.interaction
     original_cmdloop = Pdb._cmdloop
@@ -285,6 +311,12 @@ def Install():
         finally:
             if owns_pause:
                 timing.Resume()
+
+    def RunCode(self, *args, **kwargs):
+        if getattr(self, '_portable_collect_before_run', False):
+            self._portable_collect_before_run = False
+            gc.collect()
+        return original_run_code(self, *args, **kwargs)
 
     def InteractiveCommands(self):
         prompt = self.cmdloop
@@ -386,6 +418,25 @@ def Install():
 
     def Wrap(original, source_filename):
         def Execute(self, target):
+            try:
+                return ExecuteRun(self, target)
+            except (pdb.Restart, SystemExit):
+                raise
+            except BaseException as error:
+                # Handle the failure inside this run. The vendor restart loop
+                # otherwise holds the traceback and its locals across reruns.
+                print_exc()
+                self.message('Uncaught exception. Entering post mortem debugging')
+                self.message("Running 'cont' or 'step' will restart the program")
+                self._user_requested_quit = False
+                try:
+                    self.interaction(None, error.__traceback__)
+                finally:
+                    ReleaseRunReferences(self)
+                    if not (getattr(self, '_portable_reload_pending', False) or self._user_requested_quit):
+                        DropProjectModules(self)
+
+        def ExecuteRun(self, target):
             first_run = not hasattr(self, '_portable_initial_modules')
             if first_run:
                 self._portable_initial_modules = set(sys.modules)
@@ -401,6 +452,7 @@ def Install():
             callbacks = ExitCallbacks()
             callbacks.Start()
             completed = False
+            abandoned = False
             self._portable_resume = None
             interrupts = ExitStack()
             timing = None
@@ -414,9 +466,13 @@ def Install():
                 if getattr(self, '_portable_timing_enabled', False):
                     from function_timing import FunctionTiming
                     candidate = FunctionTiming(self._portable_project_root)
-                    if candidate.Start():
-                        timing = self._portable_timing = candidate
-                    else:
+                    try:
+                        if candidate.Start():
+                            timing = self._portable_timing = candidate
+                    finally:
+                        if timing is None:
+                            candidate.profiler = None
+                    if timing is None:
                         self.error('Function timing skipped because another profiler is active.')
                 result = original(self, target)
                 completed = True
@@ -426,6 +482,7 @@ def Install():
                 location = SyntaxLocation(error)
                 if location is None:
                     raise
+                abandoned = True
                 if not getattr(self, 'mainpyfile', None):
                     self.mainpyfile = self.canonic(location[0])
                     self._portable_project_root = Path(location[0]).resolve().parent
@@ -450,6 +507,7 @@ def Install():
                     return
                 raise
             except KeyboardInterrupt as error:
+                abandoned = True
                 CancelRepeats(self)
                 traceback = error.__traceback__
                 self.message('Program interrupted. Inspect the saved stack; use r to restart or q to quit.')
@@ -460,19 +518,29 @@ def Install():
                     callbacks.Finish(completed)
                 finally:
                     self._portable_execution_active = False
-                    if timing is not None:
-                        timing.Stop()
-                        self._portable_timing = None
-                        if not (getattr(self, '_portable_reload_pending', False)
-                                or getattr(self, '_user_requested_quit', False)):
-                            from function_timing import ShowTiming, UpdateTimingReport
-                            rows = UpdateTimingReport(self, timing, allow_empty=timing.report is not None)
-                            if rows:
-                                self._portable_last_timing = (rows, timing.report)
-                                ShowTiming(self, rows=rows)
+                    restarting = getattr(self, '_portable_reload_pending', False)
+                    quitting = getattr(self, '_user_requested_quit', False)
+                    try:
+                        if timing is not None:
+                            timing.Stop()
+                            self._portable_timing = None
+                            if not (restarting or quitting):
+                                from function_timing import ShowTiming, UpdateTimingReport
+                                rows = UpdateTimingReport(self, timing, allow_empty=timing.report is not None)
+                                if rows:
+                                    self._portable_last_timing = (rows, timing.report)
+                                    ShowTiming(self, rows=rows)
+                    finally:
+                        if timing is not None:
+                            # Older cProfile builds do not expose the bound clock to GC.
+                            timing.profiler = None
+                        ReleaseRunReferences(self)
+                        if (completed or abandoned) and not (restarting or quitting):
+                            DropProjectModules(self)
         return Execute
 
     Pdb.do_run = Run
+    Pdb.run = RunCode
     Pdb.do_rtime = Pdb.do_rt = RunTimed
     Pdb.set_break = SetBreak
     Pdb.interaction = Interaction

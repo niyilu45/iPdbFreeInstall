@@ -669,6 +669,11 @@ The r command also works after an uncaught program exception: it leaves
 post-mortem debugging and reruns the saved program in the same debugger session.
 Existing fork checkpoints are discarded so they cannot restore pre-edit state.
 
+Automatic reruns release the previous run's debugger frames and newly loaded
+project modules before starting the script again. The post-mortem prompt keeps
+the failed run's stack and locals available for inspection. Leaving that prompt
+releases the failed run, and `q` ends the debugger session immediately.
+
 
 ### Window height keys in system Vim/tmux mode
 

@@ -11,6 +11,66 @@ from reload_code import Relocate
 
 
 class ReloadTests(unittest.TestCase):
+    def test_completed_run_releases_project_module_and_cyclic_data(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'memory_fixture.py').write_text(
+                'class Payload:\n    pass\n\nmodule_payload = Payload()\n')
+            script = root / 'sample.py'
+            script.write_text(
+                'import builtins, gc, weakref\n'
+                'import memory_fixture\n'
+                'gc.disable()\n'
+                'def Work():\n'
+                '    local = memory_fixture.Payload()\n'
+                '    local.cycle = local\n'
+                '    builtins.ipdb_memory_refs = (weakref.ref(local), weakref.ref(memory_fixture.module_payload))\n'
+                '    return 42\n'
+                'print(Work())\n')
+            launcher = Path(__file__).with_name('portable_ipdb.py').resolve()
+            commands = ('b 8\nc\nn\nc\n'
+                        "!print('RELEASED', [ref() is None for ref in __import__('builtins').ipdb_memory_refs])\n"
+                        'i b\nq\n')
+            result = subprocess.run([sys.executable, '-B', str(launcher), '--plain', str(script)],
+                input=commands, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                universal_newlines=True, timeout=30, cwd=directory,
+                env=dict(os.environ, IPY_TEST_SIMPLE_PROMPT='1', IPYTHONDIR=directory))
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertIn('RELEASED [True, True]', result.stdout)
+            self.assertIn('Breakpoint 1 hit', result.stdout)
+            self.assertNotIn('No breakpoints', result.stdout)
+
+    def test_post_mortem_releases_locals_after_leaving_the_prompt(self):
+        launcher = Path(__file__).with_name('portable_ipdb.py').resolve()
+        for action in ('c', 'r', 'q'):
+            with self.subTest(action=action), tempfile.TemporaryDirectory() as directory:
+                script = Path(directory) / 'broken.py'
+                script.write_text(
+                    'import builtins, gc, weakref\n'
+                    'gc.disable()\n'
+                    'class Payload:\n    pass\n'
+                    'def Work():\n'
+                    '    payload = Payload()\n'
+                    '    payload.value = 42\n'
+                    '    payload.cycle = payload\n'
+                    '    builtins.ipdb_memory_ref = weakref.ref(payload)\n'
+                    '    raise RuntimeError("TEST_FAILURE")\n'
+                    'Work()\n')
+                commands = ["c", "!print('INSPECT', payload.value)", "bt", action]
+                if action != 'q':
+                    commands += ["!print('RELEASED', __import__('builtins').ipdb_memory_ref() is None)", "q"]
+                result = subprocess.run([sys.executable, '-B', str(launcher), '--plain', str(script)],
+                    input='\n'.join(commands) + '\n', stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                    universal_newlines=True, timeout=30, cwd=directory,
+                    env=dict(os.environ, IPY_TEST_SIMPLE_PROMPT='1', IPYTHONDIR=directory))
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertIn('INSPECT 42', result.stdout)
+                self.assertIn('TEST_FAILURE', result.stdout)
+                if action == 'q':
+                    self.assertNotIn('will be restarted', result.stdout)
+                else:
+                    self.assertIn('RELEASED True', result.stdout)
+
     def test_rtime_reports_live_calls_and_r_retains_the_completed_report(self):
         launcher = Path(__file__).with_name('portable_ipdb.py').resolve()
         for command in ('rtime', 'rt'):
