@@ -1,6 +1,7 @@
 """Single-threaded Linux fork checkpoints with a stable supervisor."""
 import json
 import os
+import shutil
 import signal
 import socket
 import tempfile
@@ -165,8 +166,22 @@ def Supervise(callback):
     """Keep the terminal session leader alive across snapshot activation."""
     if not sys.platform.startswith('linux'):
         return callback()
-    directory = tempfile.TemporaryDirectory(prefix='ipdb-check-')
-    Manager.directory = directory.name
+    # A TemporaryDirectory finalizer would also run in the forked worker
+    # when it executes the inherited Python exit callbacks.
+    directory = tempfile.mkdtemp(prefix='ipdb-check-')
+    supervisor = os.getpid()
+    Manager.directory = directory
+    try:
+        return RunSupervised(callback)
+    finally:
+        if os.getpid() == supervisor:
+            try:
+                shutil.rmtree(directory)
+            finally:
+                Manager.directory = None
+
+
+def RunSupervised(callback):
     Manager.Write({'entries': {}, 'next_id': 1})
     read_fd, write_fd = os.pipe()
     child = os.fork()
@@ -205,8 +220,6 @@ def Supervise(callback):
     finally:
         os.close(read_fd)
         signal.signal(signal.SIGINT, previous)
-        directory.cleanup()
-        Manager.directory = None
     if data:
         return int(data)
     return os.WEXITSTATUS(status) if os.WIFEXITED(status) else 128 + os.WTERMSIG(status)
