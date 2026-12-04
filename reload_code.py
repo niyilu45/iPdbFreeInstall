@@ -15,6 +15,7 @@ import pdb
 import atexit
 import signal
 import threading
+import weakref
 from traceback import format_exception_only, print_exc
 
 
@@ -51,6 +52,35 @@ class ExitCallbacks:
             self.entries.clear()
             atexit.register = self.register
             atexit.unregister = self.unregister
+
+
+class SerialPorts:
+    """Release Windows pySerial handles opened during this debuggee run."""
+    def __init__(self):
+        self.preexisting = {id(port): weakref.ref(port) for port in self.OpenPorts()}
+
+    @staticmethod
+    def OpenPorts():
+        if sys.platform != 'win32':
+            return ()
+        backend = sys.modules.get('serial.serialwin32')
+        serial = getattr(backend, 'Serial', None)
+        if not isinstance(serial, type):
+            return ()
+        # Discover live instances even if the debuggee kept them in a
+        # traceback, imported module, or cycle. Do not import pySerial ourselves.
+        return [port for port in gc.get_objects()
+                if serial in type(port).__mro__ and getattr(port, 'is_open', False)]
+
+    def Close(self, debugger):
+        for port in self.OpenPorts():
+            previous = self.preexisting.get(id(port))
+            if previous is not None and previous() is port:
+                continue
+            try:
+                port.close()
+            except Exception as error:
+                debugger.error('Could not close serial port {!r}: {}'.format(port.port, error))
 
 
 def ReadSource(filename):
@@ -418,8 +448,9 @@ def Install():
 
     def Wrap(original, source_filename):
         def Execute(self, target):
+            serial_ports = SerialPorts()
             try:
-                return ExecuteRun(self, target)
+                return ExecuteRun(self, target, serial_ports)
             except (pdb.Restart, SystemExit):
                 raise
             except BaseException as error:
@@ -432,11 +463,12 @@ def Install():
                 try:
                     self.interaction(None, error.__traceback__)
                 finally:
+                    serial_ports.Close(self)
                     ReleaseRunReferences(self)
                     if not (getattr(self, '_portable_reload_pending', False) or self._user_requested_quit):
                         DropProjectModules(self)
 
-        def ExecuteRun(self, target):
+        def ExecuteRun(self, target, serial_ports):
             first_run = not hasattr(self, '_portable_initial_modules')
             if first_run:
                 self._portable_initial_modules = set(sys.modules)
@@ -491,6 +523,7 @@ def Install():
                 self._user_requested_quit = False
                 self._portable_syntax_location = location
                 try:
+                    serial_ports.Close(self)
                     self.message(''.join(format_exception_only(type(error), error)).rstrip())
                     self.message('Fix the source and use r to retry, or q to quit.')
                     return self.interaction(None, error.__traceback__)
@@ -500,6 +533,9 @@ def Install():
                 self._portable_resume = None
                 # Keep the traceback frames alive while inspecting program exit.
                 traceback = error.__traceback__
+                callbacks.Finish(True)
+                callbacks = None
+                serial_ports.Close(self)
                 self.message('Program requested exit: {!r}. Inspect the saved stack, r to rerun, or q to quit.'.format(error.code))
                 self.interaction(None, traceback)
                 completed = True
@@ -510,12 +546,14 @@ def Install():
                 abandoned = True
                 CancelRepeats(self)
                 traceback = error.__traceback__
+                serial_ports.Close(self)
                 self.message('Program interrupted. Inspect the saved stack; use r to restart or q to quit.')
                 return self.interaction(None, traceback)
             finally:
                 interrupts.close()
                 try:
-                    callbacks.Finish(completed)
+                    if callbacks is not None:
+                        callbacks.Finish(completed)
                 finally:
                     self._portable_execution_active = False
                     restarting = getattr(self, '_portable_reload_pending', False)
@@ -534,6 +572,7 @@ def Install():
                         if timing is not None:
                             # Older cProfile builds do not expose the bound clock to GC.
                             timing.profiler = None
+                        serial_ports.Close(self)
                         ReleaseRunReferences(self)
                         if (completed or abandoned) and not (restarting or quitting):
                             DropProjectModules(self)

@@ -222,7 +222,7 @@ class ReplayCheckpoints:
 def RunReplayWorker(arguments, module):
     import checkpoints
     from IPython import get_ipython
-    from reload_code import DebuggerInterrupts, RefreshBreakpoints, ReleaseRunReferences
+    from reload_code import DebuggerInterrupts, RefreshBreakpoints, ReleaseRunReferences, SerialPorts
 
     session = os.environ['IPDB_REPLAY_SESSION']
     token = os.environ['IPDB_REPLAY_WORKER']
@@ -248,6 +248,7 @@ def RunReplayWorker(arguments, module):
             debugger._wait_for_mainpyfile = True
             debugger._user_requested_quit = False
             debugger._portable_resume = None
+            serial_ports = SerialPorts()
             try:
                 with DebuggerInterrupts(debugger):
                     debugger.run(source[1], manager.Namespace())
@@ -258,6 +259,7 @@ def RunReplayWorker(arguments, module):
                 RefreshBreakpoints(debugger)
                 continue
             finally:
+                serial_ports.Close(debugger)
                 ReleaseRunReferences(debugger)
             if manager.target is not None:
                 raise ValueError('The script finished before reaching the replay checkpoint.')

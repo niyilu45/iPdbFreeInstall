@@ -674,6 +674,11 @@ project modules before starting the script again. The post-mortem prompt keeps
 the failed run's stack and locals available for inspection. Leaving that prompt
 releases the failed run, and `q` ends the debugger session immediately.
 
+On Windows, ipdb closes COM ports opened through pySerial when a run finishes,
+before inspecting an uncaught failure or program exit, and on restart. Normal
+breakpoints keep the ports open. A port that was already open before the run
+belongs to its original owner.
+
 
 ### Window height keys in system Vim/tmux mode
 

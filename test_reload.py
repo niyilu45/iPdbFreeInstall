@@ -11,6 +11,64 @@ from reload_code import Relocate
 
 
 class ReloadTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows COM lifecycle')
+    def test_releases_serial_port_on_crash_exit_return_and_restart(self):
+        launcher = Path(__file__).with_name('portable_ipdb.py').resolve()
+        for mode in ('crash', 'exit', 'return', 'restart'):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                package = root / 'serial'
+                package.mkdir()
+                (package / '__init__.py').write_text('from .serialwin32 import Serial\n')
+                (package / 'serialwin32.py').write_text(
+                    'import builtins\n'
+                    'class Serial:\n'
+                    '    def __init__(self, port=None):\n'
+                    '        self.port = port\n'
+                    '        self.is_open = False\n'
+                    '    def open(self):\n'
+                    '        if getattr(builtins, "ipdb_serial_busy", False):\n'
+                    '            raise OSError("PORT STILL BUSY")\n'
+                    '        self.is_open = builtins.ipdb_serial_busy = True\n'
+                    '        print("OPEN", self.port)\n'
+                    '    def close(self):\n'
+                    '        assert self.is_open\n'
+                    '        self.is_open = builtins.ipdb_serial_busy = False\n'
+                    '        print("CLOSED", self.port)\n')
+                script = root / 'serial_sample.py'
+                script.write_text(
+                    'import atexit, builtins, sys\n'
+                    'from serial import Serial\n'
+                    'def Work():\n'
+                    '    port = Serial("COM82")\n'
+                    '    port.open()\n'
+                    '    builtins.ipdb_last_port = port\n'
+                    '    atexit.register(lambda: print("CALLBACK", port.is_open))\n'
+                    '    if sys.argv[1] == "crash": raise RuntimeError("SERIAL CRASH")\n'
+                    '    if sys.argv[1] == "exit": sys.exit(7)\n'
+                    '    return 42\n'
+                    'Work()\n')
+                state = "!print('PORT_STATE', __import__('builtins').ipdb_last_port.is_open)"
+                if mode == 'restart':
+                    commands = ['b 10', 'c', state, 'r', state, 'c', 'q']
+                elif mode in ('crash', 'exit'):
+                    commands = ['c', state, 'r', 'c', state, 'q']
+                else:
+                    commands = ['c', state, 'c', 'q']
+                result = subprocess.run([sys.executable, '-B', str(launcher), '--plain', str(script), mode],
+                    input='\n'.join(commands) + '\n', stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                    universal_newlines=True, timeout=30, cwd=directory,
+                    env=dict(os.environ, IPY_TEST_SIMPLE_PROMPT='1', IPYTHONDIR=directory))
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertEqual(result.stdout.count('OPEN COM82'), 2, result.stdout)
+                self.assertEqual(result.stdout.count('CLOSED COM82'), 2, result.stdout)
+                self.assertIn('PORT_STATE False', result.stdout)
+                self.assertNotIn('PORT STILL BUSY', result.stdout)
+                if mode == 'restart':
+                    self.assertIn('PORT_STATE True', result.stdout)
+                if mode in ('exit', 'return'):
+                    self.assertLess(result.stdout.index('CALLBACK True'), result.stdout.index('CLOSED COM82'))
+
     def test_completed_run_releases_project_module_and_cyclic_data(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
