@@ -88,6 +88,18 @@ def ReadSource(filename):
         return stream.read().splitlines(True)
 
 
+def SetScriptPath(filename):
+    """Set the search path slot using the interpreter's script path rules."""
+    resolve = os.path.abspath if os.name == 'nt' else os.path.realpath
+    filename = resolve(filename)
+    directory = os.path.dirname(filename)
+    if sys.path[:1] != [directory]:
+        # IPython may already have prepended a virtual environment or the
+        # launcher. Keep those paths available after promoting the script.
+        sys.path[:] = [directory] + [entry for entry in sys.path if entry != directory]
+    return filename
+
+
 def DisplayPath(filename):
     """Recover filesystem casing for Windows paths in debugger output."""
     if sys.platform != 'win32' or filename.startswith('<'):
@@ -446,7 +458,7 @@ def Install():
         spec = importlib.util.find_spec(name)
         return spec.origin if spec else None
 
-    def Wrap(original, source_filename):
+    def Wrap(original, source_filename, script_type=None):
         def Execute(self, target):
             serial_ports = SerialPorts()
             try:
@@ -474,6 +486,13 @@ def Install():
                 self._portable_initial_modules = set(sys.modules)
                 self._portable_launch_directory = Path.cwd()
                 self._portable_project_root = self._portable_launch_directory
+            if script_type is not None and isinstance(target, script_type):
+                # ipdb supplies the original argument on every run. Resolve it
+                # from the launch directory even if the script changed cwd.
+                filename = self._portable_launch_directory / getattr(target, 'orig', target)
+                script = SetScriptPath(filename)
+                if target != script:
+                    target = script_type(script)
             if getattr(self, '_portable_reload_pending', False):
                 # Modern pdb module targets cache their code on first access.
                 # Refresh before resolving the new target in the native runner.
@@ -588,8 +607,8 @@ def Install():
     Pdb._cmdloop = CommandLoop
     Pdb.do_restart = Run
     if hasattr(Pdb, '_run'):
-        Pdb._run = Wrap(Pdb._run, lambda target: target.filename)
+        Pdb._run = Wrap(Pdb._run, lambda target: target.filename, pdb._ScriptTarget)
     else:
-        Pdb._runscript = Wrap(Pdb._runscript, lambda filename: filename)
+        Pdb._runscript = Wrap(Pdb._runscript, lambda filename: filename, str)
         if hasattr(Pdb, '_runmodule'):
             Pdb._runmodule = Wrap(Pdb._runmodule, ModuleFilename)

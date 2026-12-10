@@ -11,6 +11,37 @@ from reload_code import Relocate
 
 
 class ReloadTests(unittest.TestCase):
+    def test_script_has_native_search_path_on_launch_and_restart(self):
+        launcher = Path(__file__).with_name('portable_ipdb.py').resolve()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / 'Script Project'
+            runtime = root / 'runtime'
+            project.mkdir()
+            runtime.mkdir()
+            script = project / 'entry.py'
+            script.write_text(
+                'import os, sys\n'
+                'from script_path_fixture import VALUE\n'
+                'print("ENTRY_STATE", (sys.path[0], os.getcwd(), sys.argv[0], VALUE))\n'
+                'os.chdir(sys.argv[1])\n'
+                'sys.path[0] = "stale-search-path"\n'
+                'finished = True\n')
+            (project / 'script_path_fixture.py').write_text('VALUE = 1907\n')
+            environment = dict(os.environ, IPY_TEST_SIMPLE_PROMPT='1', IPYTHONDIR=directory)
+            for cwd, argument in ((project, script.name), (root, str(script.relative_to(root)))):
+                with self.subTest(argument=argument):
+                    launch_args = [argument, str(runtime)]
+                    direct = subprocess.check_output([sys.executable, '-B'] + launch_args,
+                        cwd=str(cwd), env=environment, universal_newlines=True, timeout=30).strip()
+                    result = subprocess.run([sys.executable, '-B', str(launcher), '--plain'] + launch_args,
+                        input='b 6\nc\nr\nc\nq\n', stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                        universal_newlines=True, timeout=30, cwd=str(cwd), env=environment)
+                    self.assertEqual(result.returncode, 0, result.stdout)
+                    self.assertIn(direct, result.stdout)
+                    self.assertIn('ENTRY_STATE ' + repr((str(project), str(runtime), argument, 1907)), result.stdout)
+                    self.assertNotIn('Traceback', result.stdout)
+
     @unittest.skipUnless(sys.platform == 'win32', 'Windows COM lifecycle')
     def test_releases_serial_port_on_crash_exit_return_and_restart(self):
         launcher = Path(__file__).with_name('portable_ipdb.py').resolve()

@@ -348,9 +348,9 @@ already contain vendor and do not need this step. Preserve the entire bundle.
 Wrong interpreter versions or incomplete bundles produce an explicit message
 listing the expected package and available dependency folders.
 
-The vendor search path is kept separate from sys.path[0], which ipdb replaces
-with the debugged script directory. This prevents lazy imports from losing
-access to bundled dependencies after execution begins.
+For a script launch, sys.path[0] is the absolute script directory, as with
+python script.py. The debugger restores this entry on restart and keeps
+the bundled dependencies accessible through separate search path entries.
 
 ## Shortcut-enabled startup (Linux)
 

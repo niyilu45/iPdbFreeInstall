@@ -222,12 +222,13 @@ class ReplayCheckpoints:
 def RunReplayWorker(arguments, module):
     import checkpoints
     from IPython import get_ipython
-    from reload_code import DebuggerInterrupts, RefreshBreakpoints, ReleaseRunReferences, SerialPorts
+    from reload_code import DebuggerInterrupts, RefreshBreakpoints, ReleaseRunReferences, SerialPorts, SetScriptPath
 
     session = os.environ['IPDB_REPLAY_SESSION']
     token = os.environ['IPDB_REPLAY_WORKER']
     target = os.environ.get('IPDB_REPLAY_TARGET')
-    filename = os.path.normcase(os.path.realpath(arguments[0]))
+    script = os.path.abspath(arguments[0])
+    filename = os.path.normcase(os.path.realpath(script))
     manager = ReplayCheckpoints(session, token, int(target) if target else None, filename)
     checkpoints.Manager = manager
     try:
@@ -245,6 +246,7 @@ def RunReplayWorker(arguments, module):
         if target is None:
             debugger.message('Native Windows replay is active for this deterministic script.')
         while True:
+            SetScriptPath(script)
             debugger._wait_for_mainpyfile = True
             debugger._user_requested_quit = False
             debugger._portable_resume = None
