@@ -164,18 +164,10 @@ def ConfigureInput():
         return Pdb
 
     ipdb_main._get_debugger_cls = SimpleDebuggerClass
-    import os
-    if os.environ.get('IPDB_TMUX_SOCKET'):
-        sys.stdout.write('\x1b[?1004h')
-        sys.stdout.flush()
     return saved
 
 
 def RestoreInput(saved):
     import sys
     import termios
-    import os
-    if os.environ.get('IPDB_TMUX_SOCKET'):
-        sys.stdout.write('\x1b[?1004l')
-        sys.stdout.flush()
     termios.tcsetattr(sys.stdin.fileno(), termios.TCSADRAIN, saved)

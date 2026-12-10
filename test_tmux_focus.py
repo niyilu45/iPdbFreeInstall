@@ -201,6 +201,59 @@ class FocusTests(unittest.TestCase):
                 owner.terminate()
                 owner.wait(timeout=10)
 
+    def test_focus_switch_keeps_terminal_reports_out_of_input(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            script = root / 'sample.py'
+            ready = root / 'raw-ready'
+            received = root / 'raw-input'
+            script.write_text(
+                'import os, sys, termios, tty\n'
+                'from pathlib import Path\n'
+                'fd = sys.stdin.fileno()\n'
+                'saved = termios.tcgetattr(fd)\n'
+                'payload = bytearray()\n'
+                'try:\n'
+                '    tty.setraw(fd)\n'
+                '    Path("raw-ready").touch()\n'
+                '    while not payload.endswith(b"!"):\n'
+                '        payload.extend(os.read(fd, 64))\n'
+                'finally:\n'
+                '    termios.tcsetattr(fd, termios.TCSADRAIN, saved)\n'
+                'Path("raw-input").write_bytes(payload)\n')
+            with self.LaunchTmux(root, script) as session:
+                master, process, output, _config, Wait, Call = session
+
+                def Active():
+                    return Call('display-message', '-p', '-t', 'debug:0', '#{pane_index}')
+
+                def CommandPane():
+                    return Call('capture-pane', '-p', '-t', 'debug:0.1').splitlines()
+
+                def SwitchAwayAndBack():
+                    os.write(master, b'\x17k')
+                    Wait(lambda: Active() == '0', 'source focus')
+                    os.write(master, b'\x17j')
+                    Wait(lambda: Active() == '1', 'debugger focus')
+
+                os.write(master, b'!print(842')
+                Wait(lambda: any(row.rstrip() == 'ipdb> !print(842' for row in CommandPane()), 'unfinished command')
+                SwitchAwayAndBack()
+                os.write(master, b'761)\n')
+                Wait(lambda: '842761' in CommandPane(), 'unfinished command retained after switching')
+
+                # Read the pane's raw input to detect reports even when readline masks them.
+                os.write(master, b'c\n')
+                Wait(ready.exists, 'script waiting for terminal input')
+                SwitchAwayAndBack()
+                os.write(master, b'[O!')
+                Wait(lambda: received.exists() and received.stat().st_size > 0, 'script received input')
+                self.assertEqual(received.read_bytes(), b'[O!')
+                os.write(master, b'q\n')
+                Wait(lambda: b'Press Enter' in output, 'exit prompt')
+                os.write(master, b'\n')
+                self.assertEqual(process.wait(timeout=10), 0)
+
     def test_ctrl_b_pages_vim_and_preserves_debugger_prefix(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
