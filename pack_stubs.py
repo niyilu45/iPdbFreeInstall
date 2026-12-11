@@ -5,8 +5,6 @@ import hashlib
 from io import BytesIO, StringIO
 from pathlib import Path
 import re
-import shutil
-from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 from bundle_loader import PACKED_PACKAGES
 
@@ -196,19 +194,3 @@ def PackStubs(names, read):
     record, = (name for name in names if name.startswith('jedi-') and name.endswith('.dist-info/RECORD'))
     replacements[record] = UpdateRecord(read(record), set(stubs), replacements)
     return replacements
-
-
-def CompactStubs(vendor):
-    """Compact Jedi in a private staging directory before publishing it."""
-    stubs = vendor / STUB_PREFIX
-    if not stubs.is_dir():
-        return
-    files = [path.relative_to(vendor).as_posix() for path in stubs.rglob('*') if path.is_file()]
-    files.extend(path.relative_to(vendor).as_posix() for path in vendor.glob('jedi-*.dist-info/RECORD'))
-    replacements = PackStubs(files, lambda name: (vendor / name).read_bytes())
-    with TemporaryDirectory(prefix='.packed-stubs-', dir=str(vendor)) as directory:
-        for index, (name, data) in enumerate(replacements.items()):
-            staged = Path(directory) / str(index)
-            staged.write_bytes(data)
-            staged.replace(vendor / name)
-    shutil.rmtree(stubs)

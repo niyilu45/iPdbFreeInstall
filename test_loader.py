@@ -149,7 +149,7 @@ class LoaderTests(unittest.TestCase):
 
     def test_checkout_extracts_and_reuses_py39(self):
         with tempfile.TemporaryDirectory() as directory:
-            base = Path(directory)
+            base = Path(directory).resolve()
             self.MakeArchive(base)
             version = (3, 9, 12)
             result = Locate(base, 'linux', version[:2])
@@ -159,7 +159,7 @@ class LoaderTests(unittest.TestCase):
 
     def test_old_vendor_gets_missing_dependency_offline(self):
         with tempfile.TemporaryDirectory() as directory:
-            base = Path(directory)
+            base = Path(directory).resolve()
             self.MakeArchive(base)
             target = base / 'vendor/linux-py39'
             (target / 'ipdb').mkdir(parents=True)
@@ -170,7 +170,7 @@ class LoaderTests(unittest.TestCase):
 
     def test_repairs_an_incomplete_package_zip(self):
         with tempfile.TemporaryDirectory() as directory:
-            base = Path(directory)
+            base = Path(directory).resolve()
             self.MakeArchive(base, packed=True)
             target = base / 'vendor/linux-py39'
             target.mkdir(parents=True)

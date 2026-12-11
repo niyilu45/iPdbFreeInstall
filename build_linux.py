@@ -13,7 +13,7 @@ from pip._vendor.packaging.markers import default_environment
 from pip._vendor.packaging.requirements import Requirement
 from pip._vendor.packaging.specifiers import SpecifierSet
 from pip._vendor.packaging.utils import canonicalize_name
-from pack_stubs import CompactStubs, Packable, PackModules
+from pack_stubs import Packable, PackModules, PackStubs, STUB_PREFIX
 
 ROOT = Path(__file__).resolve().parent
 VERSIONS = ('3.6', '3.7', '3.9', '3.10', '3.12')
@@ -82,7 +82,10 @@ def Package(package, tag, selected):
     vendor.mkdir(parents=True, exist_ok=True)
     for _, path in selected.values():
         with zipfile.ZipFile(path) as z:
+            stubs = PackStubs(z.namelist(), z.read)
             for info in z.infolist():
+                if info.filename in stubs or info.filename.startswith(STUB_PREFIX):
+                    continue
                 parts = info.filename.split('/')
                 if any(p == '..' for p in parts) or info.filename.startswith('/'):
                     raise RuntimeError('Unsafe wheel path')
@@ -94,7 +97,10 @@ def Package(package, tag, selected):
                             target.write_bytes(z.read(info))
                     continue
                 z.extract(info, vendor)
-    CompactStubs(vendor)
+            for name, data in stubs.items():
+                destination = vendor / name
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes(data)
     files = [path.relative_to(vendor).as_posix() for path in vendor.rglob('*') if path.is_file()]
     for name, data in PackModules(files, lambda name: (vendor / name).read_bytes()).items():
         (vendor / name).write_bytes(data)

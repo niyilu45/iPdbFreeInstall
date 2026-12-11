@@ -26,6 +26,7 @@ def Main():
                    os_name='nt' if is_windows else 'posix', platform_system='Windows' if is_windows else 'Linux', extra='')
         with zipfile.ZipFile(path) as z:
             assert z.testzip() is None
+            assert sum(not item.is_dir() for item in z.infolist()) < 100, tag
             prefix = 'ipdb-' + tag + '/'
             vendor = prefix + 'vendor/' + tag + '/'
             assert vendor + STUB_READER in z.namelist()
