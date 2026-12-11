@@ -1,5 +1,6 @@
 """Offline loader regression tests, including Python 3.9 patch versions."""
 from pathlib import Path
+from io import BytesIO
 import tempfile
 import unittest
 import zipfile
@@ -7,17 +8,41 @@ import sys
 import os
 import subprocess
 from unittest import mock
-from bundle_loader import Locate
+from bundle_loader import Locate, PACKED_PACKAGES
 
 
 class LoaderTests(unittest.TestCase):
+    def test_archive_imports_and_lexer(self):
+        import portable_ipdb
+        from pygments.lexers import get_lexer_by_name
+        from IPython.paths import get_ipython_package_dir
+        import prompt_toolkit
+        import pyte
+        import wcwidth
+
+        archive = Path(portable_ipdb.vendor_path) / PACKED_PACKAGES
+        if not archive.is_file():
+            self.skipTest('packed Python packages required')
+        self.assertIsInstance(prompt_toolkit.__version__, str)
+        self.assertEqual(Path(pyte.__loader__.archive), archive)
+        self.assertEqual(wcwidth.wcwidth('\u4e2d'), 2)
+        self.assertEqual(get_lexer_by_name('python').name, 'Python')
+        self.assertTrue((Path(get_ipython_package_dir()) / 'core/profile/README_STARTUP').is_file())
+        if sys.version_info[:2] in ((3, 6), (3, 7)):
+            import pkg_resources
+            self.assertEqual(pkg_resources.get_distribution('prompt-toolkit').version, prompt_toolkit.__version__)
+
     def test_packed_jedi_infers_types_and_completes_nested_imports(self):
         import portable_ipdb
         import jedi
+        import parso
+        from jedi.inference.compiled.subprocess import _MAIN_PATH
 
         archive = Path(portable_ipdb.vendor_path) / 'jedi/third_party.zip'
         if not archive.is_file():
             self.skipTest('packed Jedi resources required')
+        self.assertTrue(Path(_MAIN_PATH).is_file())
+        self.assertEqual(parso.parse('value = 41\n').get_code(), 'value = 41\n')
         with tempfile.TemporaryDirectory() as directory:
             with mock.patch.object(jedi.settings, 'cache_directory', directory):
                 imports = jedi.Script('from urllib import pa').complete()
@@ -104,14 +129,21 @@ class LoaderTests(unittest.TestCase):
             self.assertEqual(parser.getint('ipdb', 'context'), 6)
             self.assertEqual(parser.get('ipdb', 'name'), '\u5145')
 
-    def MakeArchive(self, base, bad=False):
+    def MakeArchive(self, base, bad=False, packed=False):
         (base / 'dist').mkdir()
         prefix = 'ipdb-linux-py39/vendor/linux-py39/'
         with zipfile.ZipFile(str(base / 'dist/ipdb-linux-py39.zip'), 'w') as archive:
-            archive.writestr(prefix + 'ipdb/__init__.py', '# sample')
             archive.writestr(prefix + 'IPython/__init__.py', '# sample')
-            archive.writestr(prefix + 'pyte/__init__.py', '# sample')
-            archive.writestr(prefix + 'wcwidth/__init__.py', '# sample')
+            packages = ('ipdb/__init__.py', 'pyte/__init__.py', 'wcwidth/__init__.py')
+            if packed:
+                memory = BytesIO()
+                with zipfile.ZipFile(memory, 'w') as modules:
+                    for package in packages:
+                        modules.writestr(package, '# sample')
+                archive.writestr(prefix + PACKED_PACKAGES, memory.getvalue())
+            else:
+                for package in packages:
+                    archive.writestr(prefix + package, '# sample')
             if bad:
                 archive.writestr(prefix + '../escape', 'unsafe')
 
@@ -135,6 +167,18 @@ class LoaderTests(unittest.TestCase):
             self.assertEqual(Locate(base, 'linux', (3, 9)), target)
             self.assertTrue((target / 'pyte/__init__.py').is_file())
             self.assertEqual((target / 'ipdb/__init__.py').read_text(), '# existing')
+
+    def test_repairs_an_incomplete_package_zip(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            self.MakeArchive(base, packed=True)
+            target = base / 'vendor/linux-py39'
+            target.mkdir(parents=True)
+            (target / PACKED_PACKAGES).write_bytes(b'incomplete')
+            self.assertEqual(Locate(base, 'linux', (3, 9)), target)
+            with zipfile.ZipFile(str(target / PACKED_PACKAGES)) as archive:
+                self.assertIn('ipdb/__init__.py', archive.namelist())
+            self.assertEqual(Locate(base, 'linux', (3, 9)), target)
 
     def test_incomplete_bundle_without_archive_has_recovery_message(self):
         with tempfile.TemporaryDirectory() as directory:

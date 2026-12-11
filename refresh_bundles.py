@@ -1,7 +1,7 @@
 """Refresh release launchers without downloading or changing dependencies."""
 from pathlib import Path
 import zipfile
-from pack_stubs import PackStubs, STUB_PREFIX
+from pack_stubs import Packable, PackModules, PackStubs, STUB_PREFIX
 
 
 def Main():
@@ -16,12 +16,30 @@ def Main():
                        for name, data in replacement.items()}
         with zipfile.ZipFile(archive) as old, zipfile.ZipFile(temporary, 'w', zipfile.ZIP_DEFLATED) as new:
             vendor = prefix + 'vendor/' + archive.stem[len('ipdb-'):] + '/'
-            packed = PackStubs((name[len(vendor):] for name in old.namelist() if name.startswith(vendor)),
-                               lambda name: old.read(vendor + name))
+            dependencies = [info.filename[len(vendor):] for info in old.infolist()
+                            if info.filename.startswith(vendor) and not info.is_dir()]
+
+            def Read(name):
+                return old.read(vendor + name)
+
+            stubs = PackStubs(dependencies, Read)
+
+            def ReadPrepared(name):
+                return stubs[name] if name in stubs else Read(name)
+
+            prepared = set(dependencies) | stubs.keys()
+            packed = {name: data for name, data in stubs.items() if not Packable(name)}
+            packed.update(PackModules((name for name in prepared if not name.startswith(STUB_PREFIX)),
+                                      ReadPrepared))
             replacement.update((vendor + name, data) for name, data in packed.items())
             for info in old.infolist():
-                if info.filename not in replacement and not info.filename.startswith(vendor + STUB_PREFIX):
-                    new.writestr(info, old.read(info.filename))
+                if info.filename in replacement:
+                    continue
+                if info.filename.startswith(vendor):
+                    name = info.filename[len(vendor):]
+                    if name.startswith(STUB_PREFIX) or Packable(name):
+                        continue
+                new.writestr(info, old.read(info.filename))
             for name, data in replacement.items():
                 info = zipfile.ZipInfo(name)
                 info.create_system = 3

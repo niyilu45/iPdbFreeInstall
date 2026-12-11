@@ -28,7 +28,7 @@ def OpenIpdbConfig(filename, mode='r'):
 def Activate():
     if sys.version_info[:2] not in ((3, 6), (3, 7), (3, 9), (3, 10), (3, 12)):
         raise RuntimeError('Supported Python versions: 3.6, 3.7, 3.9, 3.10, 3.12')
-    from bundle_loader import Locate
+    from bundle_loader import Locate, PACKED_PACKAGES
     base = Path(__file__).resolve().parent
     bundled = True
     try:
@@ -45,6 +45,9 @@ def Activate():
     # both dependencies and lazily imported launcher modules after that slot.
     launcher = str(base)
     retained = [vendor, launcher] if bundled and vendor != launcher else [launcher]
+    packed = Path(vendor) / PACKED_PACKAGES
+    if bundled and packed.is_file():
+        retained.insert(0, str(packed))
     sys.path[1:] = [entry for entry in sys.path[1:] if entry not in retained]
     sys.path[1:1] = retained
     return vendor

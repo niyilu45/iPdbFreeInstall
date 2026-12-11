@@ -13,7 +13,7 @@ from pip._vendor.packaging.markers import default_environment
 from pip._vendor.packaging.requirements import Requirement
 from pip._vendor.packaging.specifiers import SpecifierSet
 from pip._vendor.packaging.utils import canonicalize_name
-from pack_stubs import CompactStubs
+from pack_stubs import CompactStubs, Packable, PackModules
 
 ROOT = Path(__file__).resolve().parent
 VERSIONS = ('3.6', '3.7', '3.9', '3.10', '3.12')
@@ -95,6 +95,9 @@ def Package(package, tag, selected):
                     continue
                 z.extract(info, vendor)
     CompactStubs(vendor)
+    files = [path.relative_to(vendor).as_posix() for path in vendor.rglob('*') if path.is_file()]
+    for name, data in PackModules(files, lambda name: (vendor / name).read_bytes()).items():
+        (vendor / name).write_bytes(data)
     for filename in ('portable_ipdb.py', 'bundle_loader.py', 'launch_mode.py', 'source_theme.py', 'source_browser.py', 'source_panes.py', 'source_vim.py', 'source_gvim.py', 'tmux_resize.py', 'windows_vim.py', 'conemu_keys.py', 'source_vim.vim', 'terminal_keys.py', 'debugger_speed.py', 'reload_code.py', 'function_timing.py', 'plot_events.py', 'output_history.py', 'split_ipdb.py', 'gdb_commands.py', 'completion.py', 'checkpoints.py', 'replay_checkpoints.py', 'replay_debugger_state.py', 'replay_session.py', 'replay_state.py', 'ipdb.sh', 'ipdb.cmd', 'ipdbVim.sh', 'ipdbVim.cmd', 'ipdbGvim.sh', 'ipdbGvim.cmd', 'README.md'):
         data = (ROOT / filename).read_bytes()
         if filename.endswith(('.sh', '.vim')):
@@ -108,7 +111,10 @@ def Package(package, tag, selected):
     with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as z:
         for path in package.rglob('*'):
             if path.is_file():
-                info = zipfile.ZipInfo.from_file(path, str(Path(package.name) / path.relative_to(package)))
+                relative = path.relative_to(package)
+                if relative.parts[0] == 'vendor' and Packable('/'.join(relative.parts[2:])):
+                    continue
+                info = zipfile.ZipInfo.from_file(path, str(Path(package.name) / relative))
                 info.create_system = 3
                 info.external_attr = (0o100755 if path.name in ('ipdb.sh', 'ipdbVim.sh', 'ipdbGvim.sh') else 0o100644) << 16
                 z.writestr(info, path.read_bytes(), compress_type=zipfile.ZIP_DEFLATED)

@@ -8,6 +8,7 @@ from pip._vendor.packaging.markers import default_environment
 from pip._vendor.packaging.requirements import Requirement
 from pip._vendor.packaging.specifiers import SpecifierSet
 from pip._vendor.packaging.utils import canonicalize_name
+from bundle_loader import PACKED_PACKAGES
 from pack_stubs import STUB_ARCHIVE, STUB_PREFIX, STUB_READER
 
 
@@ -32,6 +33,21 @@ def Main():
             with zipfile.ZipFile(BytesIO(z.read(vendor + STUB_ARCHIVE))) as stubs:
                 assert stubs.testzip() is None
                 assert any(name.endswith('.pyi') for name in stubs.namelist())
+            with zipfile.ZipFile(BytesIO(z.read(vendor + PACKED_PACKAGES))) as bundled:
+                assert bundled.testzip() is None
+                assert {'ipdb/__init__.py', 'pyte/__init__.py', 'wcwidth/__init__.py',
+                        'prompt_toolkit/__init__.py', 'pygments/__init__.py',
+                        'IPython/core/interactiveshell.py', 'jedi/api/__init__.py',
+                        'parso/parser.py'} <= set(bundled.namelist())
+                packages = {}
+                for name in bundled.namelist():
+                    if name.endswith('.dist-info/METADATA'):
+                        meta = email.message_from_bytes(bundled.read(name))
+                        packages[canonicalize_name(meta['Name'])] = meta
+            assert vendor + 'IPython/core/profile/README_STARTUP' in z.namelist()
+            files = [item.filename for item in z.infolist()
+                     if item.filename.startswith(vendor) and not item.is_dir()]
+            assert len(files) + sum(name.endswith('.py') for name in files) <= 100, (tag, len(files))
             assert b'\r' not in z.read(prefix + 'ipdb.sh')
             assert b'\r' not in z.read(prefix + 'ipdbVim.sh')
             assert b'\r' not in z.read(prefix + 'ipdbGvim.sh')
@@ -41,11 +57,6 @@ def Main():
             for module in ('source_vim.py', 'source_gvim.py', 'source_vim.vim', 'windows_vim.py', 'conemu_keys.py', 'plot_events.py', 'function_timing.py', 'replay_checkpoints.py', 'replay_debugger_state.py', 'replay_session.py', 'replay_state.py', 'ipdb.cmd', 'ipdbVim.cmd', 'ipdbGvim.cmd'):
                 assert prefix + module in z.namelist()
             assert z.getinfo(prefix + 'ipdb.sh').external_attr >> 16 & 0o111
-            packages = {}
-            for name in z.namelist():
-                if name.endswith('.dist-info/METADATA') and '/vendor/' in name:
-                    meta = email.message_from_bytes(z.read(name))
-                    packages[canonicalize_name(meta['Name'])] = meta
             for name, meta in packages.items():
                 assert SpecifierSet(meta.get('Requires-Python', '')).contains(version + '.0'), name
                 for raw in meta.get_all('Requires-Dist', []):

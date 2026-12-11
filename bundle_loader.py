@@ -7,9 +7,19 @@ import sys
 import time
 
 
+PACKED_PACKAGES = 'packages.zip'
+
+
 def Complete(target):
-    return all((target / name / '__init__.py').is_file()
-               for name in ('ipdb', 'IPython', 'pyte', 'wcwidth'))
+    required = ('ipdb/__init__.py', 'IPython/__init__.py', 'pyte/__init__.py', 'wcwidth/__init__.py')
+    missing = [name for name in required if not (target / name).is_file()]
+    if not missing:
+        return True
+    try:
+        with zipfile.ZipFile(str(target / PACKED_PACKAGES)) as archive:
+            return set(missing).issubset(archive.namelist())
+    except (OSError, zipfile.BadZipFile):
+        return False
 
 
 def Locate(base, platform, version):
@@ -21,7 +31,7 @@ def Locate(base, platform, version):
         return target
     if Complete(root):
         return root
-    if (root / 'ipdb' / '__init__.py').is_file():
+    if (root / 'ipdb' / '__init__.py').is_file() or (root / PACKED_PACKAGES).is_file():
         target = root
     archive = base / 'dist' / ('ipdb-' + tag + '.zip')
     if not archive.is_file():
@@ -64,12 +74,14 @@ def Locate(base, platform, version):
             raise RuntimeError('The offline archive is incomplete: {}'.format(archive))
         print('[ipdb] Installing validated dependencies...', file=sys.stderr, flush=True)
         if target.exists():
-            # Add missing dependency files after validating the entire archive.
-            # Never remove or overwrite existing user files during repair.
+            # Keep loose files during repair. Publish the complete generated
+            # package ZIP atomically if the current copy was incomplete.
             for source in staging.rglob('*'):
                 if source.is_file():
                     destination = target / source.relative_to(staging)
-                    if not destination.exists():
+                    if destination == target / PACKED_PACKAGES:
+                        source.replace(destination)
+                    elif not destination.exists():
                         destination.parent.mkdir(parents=True, exist_ok=True)
                         shutil.copy2(str(source), str(destination))
         else:

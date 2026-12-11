@@ -8,7 +8,8 @@ from zipimport import zipimporter
 from jedi.file_io import FileIO
 
 
-_ARCHIVE = str(Path(__file__).with_name('third_party.zip'))
+JEDI_ROOT = Path(__file__).parent
+_ARCHIVE = str(JEDI_ROOT / 'third_party.zip')
 _PREFIX = os.path.normcase(_ARCHIVE) + os.sep
 
 
