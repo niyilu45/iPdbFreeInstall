@@ -7,11 +7,13 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import zipfile
 from pip._vendor.packaging.markers import default_environment
 from pip._vendor.packaging.requirements import Requirement
 from pip._vendor.packaging.specifiers import SpecifierSet
 from pip._vendor.packaging.utils import canonicalize_name
+from pack_stubs import CompactStubs
 
 ROOT = Path(__file__).resolve().parent
 VERSIONS = ('3.6', '3.7', '3.9', '3.10', '3.12')
@@ -70,7 +72,11 @@ def Build(version, platform='linux', index_url='https://pypi.org/simple/'):
             raise RuntimeError('Unsupported Python: ' + name)
         selected[name] = (meta['Version'], path)
         pending.extend(Requirement(r) for r in meta.get_all('Requires-Dist', []))
-    package = ROOT / 'build' / ('ipdb-' + tag)
+    with TemporaryDirectory(prefix='ipdb-build-', dir=str(ROOT / 'build')) as staging:
+        Package(Path(staging) / ('ipdb-' + tag), tag, selected)
+
+
+def Package(package, tag, selected):
     package.mkdir(exist_ok=True)
     vendor = package / 'vendor' / tag
     vendor.mkdir(parents=True, exist_ok=True)
@@ -88,6 +94,7 @@ def Build(version, platform='linux', index_url='https://pypi.org/simple/'):
                             target.write_bytes(z.read(info))
                     continue
                 z.extract(info, vendor)
+    CompactStubs(vendor)
     for filename in ('portable_ipdb.py', 'bundle_loader.py', 'launch_mode.py', 'source_theme.py', 'source_browser.py', 'source_panes.py', 'source_vim.py', 'source_gvim.py', 'tmux_resize.py', 'windows_vim.py', 'conemu_keys.py', 'source_vim.vim', 'terminal_keys.py', 'debugger_speed.py', 'reload_code.py', 'function_timing.py', 'plot_events.py', 'output_history.py', 'split_ipdb.py', 'gdb_commands.py', 'completion.py', 'checkpoints.py', 'replay_checkpoints.py', 'replay_debugger_state.py', 'replay_session.py', 'replay_state.py', 'ipdb.sh', 'ipdb.cmd', 'ipdbVim.sh', 'ipdbVim.cmd', 'ipdbGvim.sh', 'ipdbGvim.cmd', 'README.md'):
         data = (ROOT / filename).read_bytes()
         if filename.endswith(('.sh', '.vim')):

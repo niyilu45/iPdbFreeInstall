@@ -11,6 +11,22 @@ from bundle_loader import Locate
 
 
 class LoaderTests(unittest.TestCase):
+    def test_packed_jedi_infers_types_and_completes_nested_imports(self):
+        import portable_ipdb
+        import jedi
+
+        archive = Path(portable_ipdb.vendor_path) / 'jedi/third_party.zip'
+        if not archive.is_file():
+            self.skipTest('packed Jedi resources required')
+        with tempfile.TemporaryDirectory() as directory:
+            with mock.patch.object(jedi.settings, 'cache_directory', directory):
+                imports = jedi.Script('from urllib import pa').complete()
+                self.assertIn('parse', [item.name for item in imports])
+                members = jedi.Script('from urllib.parse import quo').complete()
+                self.assertIn('quote', [item.name for item in members])
+                inferred = jedi.Script('from pathlib import Path\nPath(".").read_text()').infer()
+                self.assertIn('str', [item.name for item in inferred])
+
     def test_search_path_survives_ipdb_script_selection(self):
         import portable_ipdb
         import importlib.util

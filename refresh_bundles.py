@@ -1,6 +1,7 @@
 """Refresh release launchers without downloading or changing dependencies."""
 from pathlib import Path
 import zipfile
+from pack_stubs import PackStubs, STUB_PREFIX
 
 
 def Main():
@@ -14,8 +15,12 @@ def Main():
         replacement = {name: data.replace(b'\r\n', b'\n') if name.endswith(('.sh', '.vim')) else data
                        for name, data in replacement.items()}
         with zipfile.ZipFile(archive) as old, zipfile.ZipFile(temporary, 'w', zipfile.ZIP_DEFLATED) as new:
+            vendor = prefix + 'vendor/' + archive.stem[len('ipdb-'):] + '/'
+            packed = PackStubs((name[len(vendor):] for name in old.namelist() if name.startswith(vendor)),
+                               lambda name: old.read(vendor + name))
+            replacement.update((vendor + name, data) for name, data in packed.items())
             for info in old.infolist():
-                if info.filename not in replacement:
+                if info.filename not in replacement and not info.filename.startswith(vendor + STUB_PREFIX):
                     new.writestr(info, old.read(info.filename))
             for name, data in replacement.items():
                 info = zipfile.ZipInfo(name)

@@ -345,6 +345,9 @@ Always launch through ipdb.sh or portable_ipdb.py, not python -m ipdb:
 actual imported ipdb location. A complete git checkout now extracts its
 matching dist archive automatically on first launch. Extracted ZIP bundles
 already contain vendor and do not need this step. Preserve the entire bundle.
+The offline bundles store Jedi's completion stubs in one archive and read
+them on demand. To upgrade an older extracted copy, extract the new bundle
+into a fresh directory so the old loose stub files are absent.
 Wrong interpreter versions or incomplete bundles produce an explicit message
 listing the expected package and available dependency folders.
 

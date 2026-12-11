@@ -1,12 +1,14 @@
 """Audit offline archives using dependency metadata for each target."""
 import email
 import hashlib
+from io import BytesIO
 from pathlib import Path
 import zipfile
 from pip._vendor.packaging.markers import default_environment
 from pip._vendor.packaging.requirements import Requirement
 from pip._vendor.packaging.specifiers import SpecifierSet
 from pip._vendor.packaging.utils import canonicalize_name
+from pack_stubs import STUB_ARCHIVE, STUB_PREFIX, STUB_READER
 
 
 def Main():
@@ -24,6 +26,12 @@ def Main():
         with zipfile.ZipFile(path) as z:
             assert z.testzip() is None
             prefix = 'ipdb-' + tag + '/'
+            vendor = prefix + 'vendor/' + tag + '/'
+            assert vendor + STUB_READER in z.namelist()
+            assert not any(name.startswith(vendor + STUB_PREFIX) for name in z.namelist())
+            with zipfile.ZipFile(BytesIO(z.read(vendor + STUB_ARCHIVE))) as stubs:
+                assert stubs.testzip() is None
+                assert any(name.endswith('.pyi') for name in stubs.namelist())
             assert b'\r' not in z.read(prefix + 'ipdb.sh')
             assert b'\r' not in z.read(prefix + 'ipdbVim.sh')
             assert b'\r' not in z.read(prefix + 'ipdbGvim.sh')
