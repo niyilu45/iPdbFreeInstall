@@ -1,6 +1,19 @@
 name: Linux split view
 on: [push, workflow_dispatch]
 jobs:
+  installer:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y tcsh
+      - name: Test the alias installer from the offline bundle
+        run: |
+          bundle=ipdb-linux-py312
+          unzip -q "dist/$bundle.zip" -d /tmp/alias-test
+          cp test_install.py "/tmp/alias-test/$bundle/"
+          cd "/tmp/alias-test/$bundle"
+          python3 -B -m unittest test_install -v
+
   terminal:
     runs-on: ubuntu-latest
     strategy:

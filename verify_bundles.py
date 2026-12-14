@@ -50,6 +50,8 @@ def Main():
                      if item.filename.startswith(vendor) and not item.is_dir()]
             assert len(files) + sum(name.endswith('.py') for name in files) <= 100, (tag, len(files))
             assert b'\r' not in z.read(prefix + 'ipdb.sh')
+            assert b'\r' not in z.read(prefix + 'install')
+            assert z.getinfo(prefix + 'install').external_attr >> 16 & 0o111
             assert b'\r' not in z.read(prefix + 'ipdbVim.sh')
             assert b'\r' not in z.read(prefix + 'ipdbGvim.sh')
             assert z.getinfo(prefix + 'ipdbGvim.sh').external_attr >> 16 & 0o111

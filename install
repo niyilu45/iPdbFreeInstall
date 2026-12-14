@@ -1,0 +1,93 @@
+#!/bin/sh
+set -eu
+
+Fail() {
+    printf '[ipdb] %s\n' "$*" >&2
+    exit 1
+}
+
+Quote() {
+    printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
+case "$(uname -s)" in
+    Linux) shell=csh ;;
+    MINGW*|MSYS*|CYGWIN*) shell=bash ;;
+    *) Fail 'Run this installer on Linux or in Git Bash/MSYS on Windows.' ;;
+esac
+
+script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+launcher="$script_dir/ipdbVim.sh"
+case "$launcher" in
+    *'
+'*) Fail 'The launcher path cannot contain a line break.' ;;
+esac
+[ -f "$launcher" ] && [ -f "$script_dir/ipdb.sh" ] ||
+    Fail 'Keep install beside ipdbVim.sh and ipdb.sh.'
+[ -n "${HOME:-}" ] && [ -d "$HOME" ] || Fail 'HOME must point to your shell home directory.'
+
+rc="$HOME/.${shell}rc"
+config=$rc
+if [ -L "$rc" ]; then
+    config=$(readlink -f -- "$rc") || Fail "Cannot resolve $rc."
+fi
+if [ -e "$config" ] && [ ! -f "$config" ]; then
+    Fail "$config must be a regular file."
+fi
+
+printf '[ipdb] Set ipdb to launch %s\n' "$launcher"
+if [ -f "$config" ]; then
+    printf '[ipdb] Update %s\n' "$config"
+    if grep -Eq '^[[:space:]]*alias[[:space:]]+(--[[:space:]]+)?ipdb([[:space:]=]|$)' "$config"; then
+        printf '[ipdb] An existing ipdb alias was found. The new alias will take precedence.\n'
+    fi
+else
+    printf '[ipdb] Create %s\n' "$config"
+fi
+if [ "$shell" = csh ]; then
+    printf '[ipdb] Grant execute permission to ipdb.sh and ipdbVim.sh for their owner.\n'
+fi
+printf 'Apply these changes? [y/N] '
+read -r answer || answer=
+case "$(printf '%s' "$answer" | tr -d '\r')" in
+    y|Y|yes|Yes|YES) ;;
+    *) printf '[ipdb] No changes made.\n'; exit 0 ;;
+esac
+
+start='# >>> iPdbFreeInstall ipdb alias >>>'
+end='# <<< iPdbFreeInstall ipdb alias <<<'
+staged=$(mktemp "${config}.ipdb.XXXXXX")
+trap 'rm -f -- "$staged"' 0
+trap 'exit 1' HUP INT TERM
+
+if [ -f "$config" ]; then
+    cp -p -- "$config" "$staged"
+    awk -v start="$start" -v end="$end" '
+        { line = $0; sub(/\r$/, "", line) }
+        line == start { if (inside) exit 1; inside = 1; next }
+        line == end { if (!inside) exit 1; inside = 0; next }
+        !inside { print }
+        END { if (inside) exit 1 }
+    ' "$config" > "$staged" || Fail "The ipdb alias block in $config is incomplete."
+fi
+
+{
+    printf '%s\n' "$start"
+    if [ "$shell" = csh ]; then
+        # A variable keeps the path quoted through both csh alias passes.
+        path=$(Quote "$launcher" | sed 's/!/\\!/g')
+        printf 'set _ipdb_vim_launcher = %s\n' "$path"
+        printf '%s\n' "alias ipdb '\$_ipdb_vim_launcher:q'"
+    else
+        printf 'alias ipdb=%s\n' "$(Quote "sh $(Quote "$launcher")")"
+    fi
+    printf '%s\n' "$end"
+} >> "$staged"
+
+if [ "$shell" = csh ]; then
+    chmod u+x -- "$script_dir/ipdb.sh" "$launcher"
+fi
+if ! cmp -s -- "$config" "$staged"; then
+    mv -f -- "$staged" "$config"
+fi
+printf '[ipdb] Run source ~/.%src in your current shell, then use ipdb my.py.\n' "$shell"

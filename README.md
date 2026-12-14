@@ -37,6 +37,23 @@ On Linux or WSL, use `IPDB_PYTHON=python3.12 sh ipdb.sh my.py`.
 All bundles include ipdb 0.13.13, dependency metadata, upstream licenses,
 requirements.lock, and wheel-sha256.json. SHA256SUMS covers the archives.
 
+## Install the ipdb alias
+
+From the extracted bundle or source checkout, run:
+
+    sh ./install
+
+Review the proposed changes and answer y to apply them. On Linux the
+installer updates or creates ~/.cshrc and makes ipdb.sh and ipdbVim.sh
+executable for the owner. On Windows, run it from Git Bash or a Bash tab
+in ConEmu. It updates or creates that shell's ~/.bashrc.
+
+The installer detects an existing ipdb alias and adds a managed alias for
+ipdbVim.sh at the end of the file. Running it again updates that same
+block. In the current csh/tcsh session run `source ~/.cshrc`, or in the
+current Bash session run `source ~/.bashrc`. Then use `ipdb my.py` from
+any directory.
+
 ## In-code breakpoints
 
 Add the extracted bundle directory to sys.path, then:
