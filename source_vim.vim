@@ -11,8 +11,8 @@ function! s:PublishReady(message) abort
     endif
   endtry
 endfunction
-if !exists('*timer_start') || !exists('*json_decode') || !exists('*win_getid')
-  call s:PublishReady('System Vim requires timers, JSON and window IDs')
+if !exists('*timer_start') || !exists('*json_decode') || !exists('*win_getid') || !has('signs')
+  call s:PublishReady('System Vim requires timers, JSON, window IDs and signs')
   finish
 endif
 " Keep recovery files, but do not share swap files with other editor sessions.

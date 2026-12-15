@@ -16,23 +16,15 @@ def Run(arguments):
         raise RuntimeError('System gvim was not found on PATH. Install gVim and add it to PATH.')
     if sys.platform.startswith('linux') and not (os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY')):
         raise RuntimeError('gVim requires a graphical desktop (DISPLAY or WAYLAND_DISPLAY).')
-    if sys.platform == 'win32':
-        # Windows gvim --version opens a GUI dialog instead of returning stdout.
-        with tempfile.TemporaryDirectory(prefix='ipdb-gvim-version-') as directory:
-            version_file = Path(directory) / 'version.txt'
-            target = str(version_file).replace('\\', '/').replace("'", "''")
-            subprocess.run([gvim, '-N', '-u', 'NONE', '-U', 'NONE', '-i', 'NONE', '-es',
-                            '-c', "execute 'redir! > ' . fnameescape('{}')".format(target),
-                            '-c', 'silent version', '-c', 'redir END', '-c', 'qa!'],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=10)
-            version = version_file.read_bytes()
-    else:
+    if sys.platform != 'win32':
         version = subprocess.check_output([gvim, '--version'], timeout=10)
-    if any(feature not in version for feature in (b'+timers', b'+eval', b'+signs')):
-        raise RuntimeError('System gVim needs +timers, +eval and +signs.')
+        if any(feature not in version for feature in (b'+timers', b'+eval', b'+signs')):
+            raise RuntimeError('System gVim needs +timers, +eval and +signs.')
+    # On Windows, the GUI's version or Ex mode can block in a dialog. The
+    # bridge checks the running editor's capabilities when it signals readiness.
     from source_vim import VimCommand
     base = Path(__file__).resolve().parent
-    root = Path(tempfile.mkdtemp(prefix='ipdb-gvim-'))
+    root = Path(tempfile.mkdtemp(prefix='ipdb-gvim-')).resolve()
     env = dict(os.environ)
     for key in ('IPDB_TMUX_BIN', 'IPDB_TMUX_SOCKET'):
         env.pop(key, None)

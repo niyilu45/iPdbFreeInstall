@@ -18,7 +18,8 @@ class GvimTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which('gvim') and (sys.platform == 'win32' or os.environ.get('DISPLAY')), 'gVim desktop required')
     def test_real_gui_source_plugins_syntax_and_restart(self):
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
+            directory = str(root)
             script = root / 'sample.py'
             script.write_text('value = 41\nprint("GUI_RESULT", value + 1)\n')
             (root / 'plugin').mkdir()
@@ -49,7 +50,7 @@ call timer_start(50, function('Probe'), {'repeat': -1})
                 while time.monotonic() < deadline:
                     try:
                         report = json.loads((root / 'probe.json').read_text())
-                        if Path(report['file']) == script and report['line'] == line and report['pid'] != previous_pid:
+                        if Path(report['file']).resolve() == script and report['line'] == line and report['pid'] != previous_pid:
                             return report
                     except (OSError, ValueError):
                         pass
