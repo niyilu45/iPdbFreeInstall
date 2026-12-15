@@ -61,7 +61,8 @@ class FocusTests(unittest.TestCase):
             self.fail(label + ': ' + repr(bytes(output[-1200:])))
 
         def Call(*args):
-            return subprocess.check_output(command + list(args), stderr=subprocess.PIPE, text=True).strip()
+            return subprocess.check_output(command + list(args), env=environment,
+                                           stderr=subprocess.PIPE, text=True).strip()
 
         try:
             Wait(lambda: b'ipdb>' in output, 'initial prompt')
@@ -70,7 +71,8 @@ class FocusTests(unittest.TestCase):
             yield master, process, output, config, Wait, Call
         finally:
             if command:
-                subprocess.run(command + ['kill-server'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                subprocess.run(command + ['kill-server'], env=environment,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             if process.poll() is None:
                 process.terminate()
                 process.wait(timeout=10)
@@ -99,16 +101,19 @@ class FocusTests(unittest.TestCase):
                     def Status():
                         return Call('display-message', '-p', '-t', 'debug:0', '#{E:window-status-current-format}')
 
+                    def CommandPane():
+                        return [row.rstrip() for row in Call('capture-pane', '-p', '-t', 'debug:0.1').splitlines()]
+
                     self.assertEqual(config['cwd'], directory)
                     os.write(master, b'!print("CWD_MATCH=" + str(__import__("os").getcwd() == ' + repr(directory).encode() + b'))\n')
-                    Wait(lambda: b'CWD_MATCH=True\r\n' in output, 'launch working directory changed')
+                    Wait(lambda: 'CWD_MATCH=True' in CommandPane(), 'launch working directory changed')
                     os.write(master, b'\x17k')
                     Wait(lambda: Active() == '0', 'source with existing swap')
                     os.write(master, b':e\r')
                     time.sleep(0.2)
                     self.assertNotIn(b'E325', output)
                     os.write(master, b'\x17j!print(731923)\n')
-                    Wait(lambda: b'731923\r\n' in output, 'input after edit with existing swap', 3)
+                    Wait(lambda: '731923' in CommandPane(), 'input after edit with existing swap', 3)
                     os.write(master, b'\x17k')
                     Wait(lambda: Active() == '0', 'source before write all')
                     setup = ":set hidden shortmess= cmdheight=1 | for i in range(1, 25) | silent execute 'edit " + str(root) + "/save' . i . '.py' | call setline(1, 'value = 1') | endfor\r"
@@ -117,7 +122,7 @@ class FocusTests(unittest.TestCase):
                     os.write(master, b':wa\r')
                     time.sleep(0.3)
                     os.write(master, b'\x17j!print(731922)\n')
-                    Wait(lambda: b'731922\r\n' in output, 'input after write all', 3)
+                    Wait(lambda: '731922' in CommandPane(), 'input after write all', 3)
                     for index in range(1, 26):
                         self.assertEqual((root / ('save{}.py'.format(index))).read_text().strip(), 'value = 1')
                     for search in (b'/value\r', b'?value\r', b'/not_present_48291\r', b'/ipdb_cancel_search\x1b'):
@@ -139,7 +144,7 @@ class FocusTests(unittest.TestCase):
                             search = b''
                         marker = str(915000 + len(output)).encode('ascii')
                         os.write(master, search + b'\x17j!print(' + marker + b')\n')
-                        Wait(lambda: marker + b'\r\n' in output, 'command lost after search ' + repr(search), 3)
+                        Wait(lambda: marker.decode('ascii') in CommandPane(), 'command lost after search ' + repr(search), 3)
                     for iteration in range(20):
                         os.write(master, b'\x17k')
                         Wait(lambda: Active() == '0', 'first up chord {}'.format(iteration), 1)
@@ -193,17 +198,17 @@ class FocusTests(unittest.TestCase):
                         for character in typed:
                             os.write(master, bytes([character]))
                             time.sleep(0.002)
-                        Wait(lambda: marker + b'\r\n' in output, 'normal command lost', 3)
+                        Wait(lambda: marker.decode('ascii') in CommandPane(), 'normal command lost', 3)
                     os.write(master, b'\x17k')
                     Wait(lambda: Active() == '0', 'source before immediate input')
                     os.write(master, b'\x17j!print(731924)\n')
-                    Wait(lambda: b'731924\r\n' in output, 'immediate command lost', 3)
+                    Wait(lambda: '731924' in CommandPane(), 'immediate command lost', 3)
                     # Check visible echo separately from eventual command execution.
                     for first in (b'p', b'!', b'b'):
                         os.write(master, b'\x17k')
                         Wait(lambda: Active() == '0', 'source before first-character echo')
                         os.write(master, b'\x17j' + first)
-                        Wait(lambda: Active() == '1' and ('ipdb> ' + first.decode()) in [row.rstrip() for row in Call('capture-pane', '-p', '-t', 'debug:0.1').splitlines()],
+                        Wait(lambda: Active() == '1' and ('ipdb> ' + first.decode()) in CommandPane(),
                              'first character missing from command display', 3)
                         os.write(master, b'\x15')
                         time.sleep(0.05)
@@ -264,6 +269,69 @@ class FocusTests(unittest.TestCase):
                 Wait(lambda: received.exists() and received.stat().st_size > 0, 'script received input')
                 self.assertEqual(received.read_bytes(), b'[O!')
                 os.write(master, b'q\n')
+                Wait(lambda: b'Press Enter' in output, 'exit prompt')
+                os.write(master, b'\n')
+                self.assertEqual(process.wait(timeout=10), 0)
+
+    def test_switch_back_while_vim_is_forwarding_input(self):
+        import termios
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            script = root / 'sample.py'
+            script.write_text('value = 1\n')
+            forwarded = root / 'keys-forwarded'
+            release = root / 'release-tmux'
+            wrapper = root / 'tmux'
+            wrapper.write_text(
+                '#!/bin/sh\n'
+                'if [ "$3" != send-keys ]; then exec "$IPDB_REAL_TMUX" "$@"; fi\n'
+                '"$IPDB_REAL_TMUX" "$@" || exit $?\n'
+                'if [ ! -e "$IPDB_KEYS_FORWARDED" ]; then\n'
+                '    touch "$IPDB_KEYS_FORWARDED"\n'
+                '    attempts=0\n'
+                '    while [ ! -e "$IPDB_RELEASE_TMUX" ] && [ "$attempts" -lt 500 ]; do\n'
+                '        sleep 0.01\n'
+                '        attempts=$((attempts + 1))\n'
+                '    done\n'
+                'fi\n')
+            wrapper.chmod(0o700)
+            with self.LaunchTmux(root, script,
+                                 PATH=str(root) + os.pathsep + os.environ['PATH'],
+                                 IPDB_REAL_TMUX=shutil.which('tmux'),
+                                 IPDB_KEYS_FORWARDED=str(forwarded),
+                                 IPDB_RELEASE_TMUX=str(release)) as session:
+                master, process, output, _config, Wait, Call = session
+
+                def Active():
+                    return Call('display-message', '-p', '-t', 'debug:0', '#{pane_index}')
+
+                try:
+                    os.write(master, b'\x17k')
+                    Wait(lambda: Active() == '0', 'source focus')
+                    # Queue the chord and debugger text together in Vim's tty so the
+                    # source pane has to hand the pending keys to the debugger.
+                    Call('send-keys', '-t', 'debug:0.0', 'C-w', 'j',
+                         '!', 'p', 'r', 'i', 'n', 't', '(', '8', '2', '4', '6', ')', 'Enter')
+                    Wait(forwarded.exists, 'Vim forwarding queued debugger input')
+                    Wait(lambda: '8246' in Call('capture-pane', '-p', '-t', 'debug:0.1').splitlines(),
+                         'forwarded command result')
+                    os.write(master, b'\x17k')
+                    Wait(lambda: Active() == '0', 'returned to Vim while still forwarding')
+                    os.write(master, b'\x17jp')
+                    pane_tty = Call('display-message', '-p', '-t', 'debug:0.0', '#{pane_tty}')
+                    fd = os.open(pane_tty, os.O_RDONLY | os.O_NOCTTY)
+                    try:
+                        self.assertEqual(termios.tcgetattr(fd)[3] & (termios.ICANON | termios.ECHO), 0,
+                                         'Vim switched its terminal to cooked mode during key forwarding')
+                    finally:
+                        os.close(fd)
+                finally:
+                    release.touch()
+                Wait(lambda: Active() == '1' and 'ipdb> p' in Call(
+                    'capture-pane', '-p', '-t', 'debug:0.1').splitlines(),
+                     'rapid return should preserve the chord and first debugger character')
+                os.write(master, b'\x15q\n')
                 Wait(lambda: b'Press Enter' in output, 'exit prompt')
                 os.write(master, b'\n')
                 self.assertEqual(process.wait(timeout=10), 0)
