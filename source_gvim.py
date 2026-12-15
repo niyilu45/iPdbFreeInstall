@@ -8,6 +8,18 @@ import tempfile
 import time
 
 
+def StartupDetails(*paths):
+    details = []
+    for path in paths:
+        try:
+            content = path.read_text(errors='replace')[-1500:].strip()
+        except OSError:
+            continue
+        if content:
+            details.append('{}:\n{}'.format(path.name, content))
+    return '\n' + '\n'.join(details) if details else ''
+
+
 def Run(arguments):
     if not arguments:
         raise RuntimeError('Usage: ipdbGvim script.py [arguments]')
@@ -32,9 +44,13 @@ def Run(arguments):
                IPDB_VIM_CLOSE=str(root / 'close'), IPDB_VIM_CLOSED=str(root / 'closed'))
     command = VimCommand(gvim, base / 'source_vim.vim')
     command.insert(1, '-f')
+    startup_log = root / 'startup.log'
+    vim_log = root / 'vim-startup.log'
     # Keep terminal interrupts in the debugger's process group.
     if sys.platform == 'win32':
         editor_group = {'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP}
+        # Native gVim writes startup messages to its window, not to stdout.
+        command[2:2] = ['-V2' + vim_log.as_posix()]
     else:
         editor_group = {'start_new_session': True}
     process = None
@@ -42,15 +58,16 @@ def Run(arguments):
     if env.get('IPDB_VIM_CLEAN') == '1':
         print('[ipdb] Diagnostic mode: user vimrc and plugins disabled for this session.', flush=True)
     try:
-        with (root / 'startup.log').open('w') as log:
+        with startup_log.open('w') as log:
             editor_options = dict(env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, **editor_group)
             process = subprocess.Popen(command, **editor_options)
             deadline = time.monotonic() + 20
             while not (root / 'ready').exists():
                 if process.poll() is not None:
-                    raise RuntimeError('gVim exited before initializing: ' + (root / 'startup.log').read_text(errors='replace')[-1500:])
+                    raise RuntimeError('gVim exited before initializing.' + StartupDetails(startup_log, vim_log))
                 if time.monotonic() >= deadline:
-                    raise RuntimeError('gVim did not initialize in 20 seconds. Check its window for startup errors.')
+                    raise RuntimeError('gVim did not initialize in 20 seconds. Check its window for startup errors.' +
+                                       StartupDetails(startup_log, vim_log))
                 time.sleep(0.05)
             message = (root / 'ready').read_text().strip()
             if message != 'ready':
