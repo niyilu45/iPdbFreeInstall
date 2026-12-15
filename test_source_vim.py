@@ -533,10 +533,11 @@ qa!
 
                 scrolled = root / 'scrolled'
                 scrolled_path = str(scrolled).replace("'", "''")
+                pending_path = scrolled_path + '.tmp'
                 previous_top = 1
                 for key in ('C-f', 'C-d', 'C-e', 'C-u', 'C-b'):
-                    Ex('execute "normal! \\<{}>" | redraw | call writefile([string(line(\'w0\'))], \'{}\')'.format(
-                        key, scrolled_path))
+                    Ex('execute "normal! \\<{}>" | redraw | call writefile([string(line(\'w0\'))], \'{}\')'
+                       ' | call rename(\'{}\', \'{}\')'.format(key, pending_path, pending_path, scrolled_path))
                     deadline = time.monotonic() + 2
                     while not scrolled.exists() and time.monotonic() < deadline:
                         time.sleep(0.05)
