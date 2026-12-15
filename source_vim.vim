@@ -790,6 +790,9 @@ function! s:RunConEmuCommand(path_names, arguments) abort
 endfunction
 
 function! IpdbWindowMove(direction) abort
+  if !empty($IPDB_TEST_TRACE_FOCUS)
+    call writefile([reltimestr(reltime()) . ' enter ' . a:direction], $IPDB_TEST_TRACE_FOCUS . '/vim.moves', 'a')
+  endif
   if s:tmux_view || s:windows_console_view
     call s:TrackSourceHeights()
   endif
@@ -802,6 +805,9 @@ function! IpdbWindowMove(direction) abort
     let direction = {'h': '-L', 'j': '-D', 'k': '-U', 'l': '-R'}[a:direction]
     let tmux = shellescape($IPDB_TMUX_BIN) . ' -L ' . shellescape($IPDB_TMUX_SOCKET)
     let target = trim(system(tmux . ' select-pane ' . direction . ' \; display-message -p "#{pane_id}"'))
+    if !empty($IPDB_TEST_TRACE_FOCUS)
+      call writefile([reltimestr(reltime()) . ' target ' . target . ' ' . v:shell_error], $IPDB_TEST_TRACE_FOCUS . '/vim.moves', 'a')
+    endif
     if v:shell_error == 0 && target =~# '^%\d\+$' && target !=# $TMUX_PANE
       if s:redraw_timer != -1
         call timer_stop(s:redraw_timer)

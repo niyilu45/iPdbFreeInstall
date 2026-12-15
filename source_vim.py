@@ -259,8 +259,10 @@ def Run(arguments):
     for key in ('TMUX', 'TMUX_PANE', 'IPDB_VIM_CLOSE', 'IPDB_VIM_CLOSED', 'IPDB_VIM_READY', 'IPDB_VIM_STATE', 'IPDB_TMUX_BIN', 'IPDB_TMUX_SOCKET'):
         environment.pop(key, None)
     command = [tmux, '-L', 'ipdb-' + uuid.uuid4().hex, '-f', '/dev/null']
+    trace = os.environ.get('IPDB_TEST_TRACE_FOCUS')
     def Tmux(*args):
-        result = subprocess.run(command + list(args), env=environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+        verbose = ['-vv'] if trace and args[0] == 'new-session' else []
+        result = subprocess.run(command + verbose + list(args), env=environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
         if result.returncode:
             raise RuntimeError('tmux: ' + result.stderr.strip())
         return result.stdout.strip()
@@ -280,7 +282,10 @@ def Run(arguments):
         (root / 'config.json').write_text(json.dumps(config))
         size = shutil.get_terminal_size()
         try:
-            source_id = Tmux('new-session', '-P', '-F', '#{pane_id}', '-d', '-s', 'debug', '-c', config['cwd'], '-x', str(size.columns), '-y', str(size.lines), Shell(VimCommand(vim, base / 'source_vim.vim')))
+            vim_command = VimCommand(vim, base / 'source_vim.vim')
+            if trace:
+                vim_command.extend(['-W', str(Path(trace) / 'vim.keys')])
+            source_id = Tmux('new-session', '-P', '-F', '#{pane_id}', '-d', '-s', 'debug', '-c', config['cwd'], '-x', str(size.columns), '-y', str(size.lines), Shell(vim_command))
             deadline = time.monotonic() + 20
             while not (root / 'ready').exists() and time.monotonic() < deadline:
                 time.sleep(0.1)
@@ -291,7 +296,7 @@ def Run(arguments):
                 raise RuntimeError(ready)
             Tmux('split-window', '-c', config['cwd'], '-v', '-l', str(max(3, size.lines // 2)), '-t', 'debug:0.0', Shell([sys.executable, base / 'source_vim.py', '--worker', root / 'config.json']))
             Tmux('set-option', '-t', 'debug', 'mouse', 'on')
-            Tmux('set-option', '-g', 'focus-events', 'on')
+            Tmux('set-option', '-g', 'focus-events', os.environ.get('IPDB_TEST_FOCUS_EVENTS', 'on'))
             # Show actual focus, not the asynchronously renamed window command.
             Tmux('set-window-option', '-t', 'debug:0', 'automatic-rename', 'off')
             Tmux('set-window-option', '-t', 'debug:0', 'window-style', 'default')

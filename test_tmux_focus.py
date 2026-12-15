@@ -26,6 +26,8 @@ class FocusTests(unittest.TestCase):
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 40, 120, 0, 0))
             environment = dict(os.environ, TERM='xterm-256color', TMPDIR=str(root), HOME=str(root),
                                IPYTHONDIR=str(root), IPDB_VIM_CLEAN='1', IPDB_PYTHON=sys.executable)
+            if os.environ.get('IPDB_TEST_TRACE_FOCUS') == '1':
+                environment['IPDB_TEST_TRACE_FOCUS'] = str(root)
             environment.update(environment_overrides)
             process = subprocess.Popen(['sh', str(Path(__file__).with_name('ipdbVim.sh')), str(script)],
                                        stdin=slave, stdout=slave, stderr=slave, cwd=str(root), env=environment)
@@ -58,6 +60,19 @@ class FocusTests(unittest.TestCase):
                 if process.poll() is not None:
                     break
                 time.sleep(0.01)
+            if os.environ.get('IPDB_TEST_TRACE_FOCUS') == '1':
+                for name in ('vim.moves', 'vim.keys'):
+                    path = root / name
+                    if path.exists():
+                        print(name, repr(path.read_bytes()[-6000:]), flush=True)
+                for path in root.glob('tmux-server-*.log'):
+                    patterns = ('key 0x', 'key table', 'key is ', 'sending key',
+                                'binding', 'buffer is', 'select-pane', 'if-shell',
+                                'window_pane_key', 'focus', 'cmdq_next')
+                    lines = path.read_text(errors='replace').splitlines()
+                    print(path.name, '\n'.join(
+                        line for line in lines if any(pattern in line for pattern in patterns)
+                    ).splitlines()[-450:], flush=True)
             self.fail(label + ': ' + repr(bytes(output[-1200:])))
 
         def Call(*args):
