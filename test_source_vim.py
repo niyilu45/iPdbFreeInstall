@@ -238,9 +238,12 @@ call assert_equal(0, &ttyscroll)
 call assert_equal('', &t_ut)
 call assert_equal(0, &lazyredraw)
 let initial_buffer = bufnr('%')
+normal! v
+call assert_equal('v', mode(1))
 call IpdbSourcePoll(1)
 call assert_equal(initial_buffer, bufnr('%'))
 call assert_equal('', expand('%'))
+execute "normal! \\<Esc>"
 IpdbViewInfo
 call assert_match('background_erase', execute('messages'))
 call IpdbSourcePoll(0)
@@ -368,9 +371,12 @@ normal! gg0
 let first_viewport = IpdbViewSignature()
 normal! 2l
 call assert_equal(first_viewport, IpdbViewSignature())
-normal! G
+normal! Gv
 call assert_equal(200, line('.'))
+call assert_equal('v', mode(1))
 call assert_equal(0, IpdbSourceRedraw(1))
+execute "normal! \\<Esc>"
+call assert_equal(1, IpdbSourceRedraw(1))
 call assert_true(winsaveview().topline > 1)
 call assert_notequal(first_viewport, IpdbViewSignature())
 call win_gotoid(still)
@@ -409,10 +415,12 @@ call writefile(v:errors, $IPDB_TEST_ERRORS)
 qa!
 ''')
             env = dict(os.environ, IPDB_TMUX_SOCKET='test-only', IPDB_TMUX_BIN='tmux', IPDB_TEST_ROOT=str(root), IPDB_NEW_SOURCE=str(alternate), IPDB_BRIDGE=str(Path(__file__).with_name('source_vim.vim').resolve()), IPDB_VIM_STATE=str(state), IPDB_VIM_READY=str(root / 'ready'), IPDB_TEST_ERRORS=str(root / 'errors'))
-            result = subprocess.run([shutil.which('vim'), '-V1' + str(root / 'vim.log'), '-N', '-u', str(root / 'vimrc'), '-i', 'NONE', '-n', '-es', '-S', str(script)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)
+            # Start in Normal mode so :normal can leave Vim in Visual mode for assertions.
+            result = subprocess.run([shutil.which('vim'), '-V1' + str(root / 'vim.log'), '-N', '-u', str(root / 'vimrc'), '-i', 'NONE', '-n', '--not-a-term', '-S', str(script)], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)
             self.assertEqual(result.returncode, 0, (root / 'vim.log').read_text(errors='replace'))
             self.assertEqual((root / 'ready').read_text().strip(), 'ready')
-            self.assertEqual((root / 'errors').read_text(), '')
+            errors = (root / 'errors').read_text()
+            self.assertEqual(errors, '', errors)
 
     @unittest.skipUnless(shutil.which('vim'), 'System Vim required')
     def test_native_vim_cursor_motion_does_not_queue_a_bridge_redraw(self):

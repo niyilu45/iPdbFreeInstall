@@ -7,6 +7,7 @@ import socket
 import tempfile
 import sys
 import threading
+import time
 
 
 class Checkpoints:
@@ -80,6 +81,13 @@ class Checkpoints:
         worker = getattr(history, 'save_thread', None)
         if worker is not None and worker.is_alive():
             worker.stop()
+            # On older CPython, join can finish as the Python thread state is
+            # deleted, before Linux removes the terminating native task.
+            deadline = time.monotonic() + 0.1
+            while (threading.active_count() == 1
+                   and len(os.listdir('/proc/self/task')) > 1
+                   and time.monotonic() < deadline):
+                time.sleep(0.002)
         if history is not None:
             history.enabled = False
         if threading.active_count() != 1 or len(os.listdir('/proc/self/task')) != 1:

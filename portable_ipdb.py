@@ -147,14 +147,14 @@ if __name__ == '__main__':
     if sys.platform == 'win32' and os.environ.get('IPDB_REPLAY_SESSION'):
         from replay_checkpoints import RunReplayWorker
         sys.exit(RunReplayWorker(arguments, ipdb_main))
-    from ipdb.__main__ import main
+    from reload_code import RunDebugger
     from checkpoints import Supervise
     saved_input = None
     if sys.platform.startswith('linux') and sys.stdin.isatty() and sys.stdout.isatty():
         from terminal_keys import ConfigureInput, RestoreInput
         saved_input = ConfigureInput()
     try:
-        exit_code = Supervise(main)
+        exit_code = Supervise(RunDebugger)
     finally:
         if saved_input is not None:
             RestoreInput(saved_input)

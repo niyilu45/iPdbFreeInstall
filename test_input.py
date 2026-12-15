@@ -1,6 +1,7 @@
 """Linux PTY regression for command editing and live interrupts."""
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -81,9 +82,12 @@ class InputParityTests(unittest.TestCase):
                                 if not chunk:
                                     break
                                 output.extend(chunk)
-                                position = output.find(marker)
-                                if position >= 0 and (not prompt_after or b'ipdb> ' in output[position + len(marker):]):
-                                    return bytes(output)
+                                # Older readline builds put a bracketed-paste toggle
+                                # and carriage return immediately before command output.
+                                visible = re.sub(br'\x1b\[\?2004[hl]\r?', b'', output)
+                                position = visible.find(marker)
+                                if position >= 0 and (not prompt_after or b'ipdb> ' in visible[position + len(marker):]):
+                                    return visible
                         self.fail('Missing {!r}: {!r}'.format(marker, bytes(output[-2000:])))
 
                     def Command(command):

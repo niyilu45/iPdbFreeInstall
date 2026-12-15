@@ -259,9 +259,9 @@ def Run(arguments, start_split=True):
             ConfigureInput()
             InstallHook(write_fd, ack_read, split_state)
             sys.argv = [sys.argv[0]] + arguments
-            from ipdb.__main__ import main
+            from reload_code import RunDebugger
             from checkpoints import Supervise
-            code = Supervise(main)
+            code = Supervise(RunDebugger)
         finally:
             os.close(write_fd)
             os.close(ack_read)

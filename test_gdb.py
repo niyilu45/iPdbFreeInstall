@@ -383,13 +383,12 @@ sys.exit(Supervise(Run))
         root = Path(__file__).resolve().parent
         code = r'''
 import sys
-import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 import portable_ipdb
 from checkpoints import Manager, Supervise
 
-with tempfile.TemporaryDirectory() as directory:
+def VerifySnapshots(directory):
     stage = Path(directory) / 'stage'
     stage.write_text('0')
     def Run():
@@ -436,10 +435,15 @@ with tempfile.TemporaryDirectory() as directory:
             return
         value.append(3)
         Manager.Restart(1)
-    sys.exit(Supervise(Run))
+    return Supervise(Run)
+
+sys.exit(VerifySnapshots(sys.argv[1]))
 '''
-        result = subprocess.run([sys.executable, '-B', '-c', code], cwd=str(root),
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)
+        # The test process owns the fixture. A TemporaryDirectory created
+        # inside the supervisor would have its finalizer inherited by workers.
+        with tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run([sys.executable, '-B', '-c', code, directory], cwd=str(root),
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)
         self.assertEqual(result.returncode, 0, result.stderr.decode())
         self.assertIn(b'REPEATED_SWITCHES_PASSED', result.stdout)
 

@@ -319,6 +319,43 @@ def DebuggerInterrupts(debugger):
         debugger.nosigint = nosigint
 
 
+def RunDebugger():
+    """Use the native ipdb launcher, with module mode on older Python."""
+    from ipdb import __main__ as ipdb_main
+    if hasattr(pdb.Pdb, '_run') or hasattr(pdb.Pdb, '_runmodule'):
+        return ipdb_main.main()
+
+    import getopt
+    try:
+        options, arguments = getopt.getopt(sys.argv[1:], 'mhc:', ['help', 'command='])
+    except getopt.GetoptError:
+        return ipdb_main.main()
+    if any(option in ('-h', '--help') for option, _ in options):
+        print(ipdb_main._usage.replace('Option -m is available only in Python 3.7 and later.\n\n', ''))
+        return
+    if not any(option == '-m' for option, _ in options):
+        return ipdb_main.main()
+    if not arguments:
+        sys.exit('Usage: ipdb [-c command] -m module [arguments]')
+    module = arguments[0]
+    commands = [value for option, value in options if option in ('-c', '--command')]
+    sys.argv = arguments
+    sys.path.insert(0, os.getcwd())
+    debugger = ipdb_main._init_pdb(commands=commands)
+    while True:
+        try:
+            debugger._runmodule(module)
+        except pdb.Restart:
+            print('Restarting', module, 'with arguments:')
+            print('\t' + ' '.join(sys.argv[1:]))
+        except SystemExit as error:
+            print('The program exited via sys.exit(). Exit status:', error.code)
+        else:
+            if debugger._user_requested_quit:
+                return
+            print('The program finished and will be restarted')
+
+
 def Install():
     from IPython.core.debugger import Pdb
     if getattr(Pdb, '_portable_reload', False):
@@ -460,6 +497,21 @@ def Install():
     def ModuleFilename(name):
         spec = importlib.util.find_spec(name)
         return spec.origin if spec else None
+
+    def LegacyRunModule(self, module):
+        from runpy import _get_module_details
+        _, spec, code = _get_module_details(module)
+        self.mainpyfile = self.canonic(code.co_filename)
+        self._wait_for_mainpyfile = True
+        self._user_requested_quit = False
+        sys.argv[0] = spec.origin
+        import __main__
+        namespace = vars(__main__)
+        namespace.clear()
+        namespace.update(__name__='__main__', __file__=spec.origin,
+                         __package__=spec.parent, __spec__=spec, __loader__=spec.loader,
+                         __cached__=spec.cached, __builtins__=__builtins__)
+        self.run(code)
 
     def Wrap(original, source_filename, script_type=None):
         def Execute(self, target):
@@ -613,5 +665,4 @@ def Install():
         Pdb._run = Wrap(Pdb._run, lambda target: target.filename, pdb._ScriptTarget)
     else:
         Pdb._runscript = Wrap(Pdb._runscript, lambda filename: filename, str)
-        if hasattr(Pdb, '_runmodule'):
-            Pdb._runmodule = Wrap(Pdb._runmodule, ModuleFilename)
+        Pdb._runmodule = Wrap(getattr(Pdb, '_runmodule', LegacyRunModule), ModuleFilename)
