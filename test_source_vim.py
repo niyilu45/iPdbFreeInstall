@@ -214,7 +214,7 @@ class VimTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which('vim'), 'System Vim required')
     def test_real_vim_loads_plugins_and_only_moves_main(self):
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             (root / 'plugin').mkdir()
             (root / 'plugin/probe.vim').write_text('let g:portable_test_plugin = 42\n')
             (root / 'vimrc').write_text("set nocompatible\nset loadplugins\nexecute 'set runtimepath^=' . fnameescape($IPDB_TEST_ROOT)\n")
@@ -341,7 +341,8 @@ call assert_equal('yes', &l:signcolumn)
 enew
 call assert_equal('auto', &l:signcolumn)
 call win_gotoid(win_getid(1, 1))
-call assert_equal(fnamemodify($IPDB_NEW_SOURCE, ':p'), expand('%:p'))
+call assert_equal(tr(fnamemodify($IPDB_NEW_SOURCE, ':p'), '\\', '/'),
+      \\ tr(expand('%:p'), '\\', '/'))
 call assert_equal('python', &syntax)
 call assert_equal(2, line('.'))
 only
@@ -414,9 +415,17 @@ call assert_notequal(unchanged, IpdbViewSignature())
 call writefile(v:errors, $IPDB_TEST_ERRORS)
 qa!
 ''')
-            env = dict(os.environ, IPDB_TMUX_SOCKET='test-only', IPDB_TMUX_BIN='tmux', IPDB_TEST_ROOT=str(root), IPDB_NEW_SOURCE=str(alternate), IPDB_BRIDGE=str(Path(__file__).with_name('source_vim.vim').resolve()), IPDB_VIM_STATE=str(state), IPDB_VIM_READY=str(root / 'ready'), IPDB_TEST_ERRORS=str(root / 'errors'))
+            bridge = Path(__file__).with_name('source_vim.vim').resolve()
+            env = dict(os.environ, IPDB_TMUX_SOCKET='test-only', IPDB_TMUX_BIN='tmux',
+                       IPDB_TEST_ROOT=root.as_posix(), IPDB_NEW_SOURCE=alternate.as_posix(),
+                       IPDB_BRIDGE=bridge.as_posix(), IPDB_VIM_STATE=state.as_posix(),
+                       IPDB_VIM_READY=(root / 'ready').as_posix(), IPDB_TEST_ERRORS=(root / 'errors').as_posix())
             # Start in Normal mode so :normal can leave Vim in Visual mode for assertions.
-            result = subprocess.run([shutil.which('vim'), '-V1' + str(root / 'vim.log'), '-N', '-u', str(root / 'vimrc'), '-i', 'NONE', '-n', '--not-a-term', '-S', str(script)], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)
+            command = [shutil.which('vim'), '-V1' + (root / 'vim.log').as_posix(),
+                       '-N', '-u', (root / 'vimrc').as_posix(), '-i', 'NONE', '-n',
+                       '--not-a-term', '-S', script.as_posix()]
+            result = subprocess.run(command, env=env, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)
             self.assertEqual(result.returncode, 0, (root / 'vim.log').read_text(errors='replace'))
             self.assertEqual((root / 'ready').read_text().strip(), 'ready')
             errors = (root / 'errors').read_text()
@@ -425,7 +434,7 @@ qa!
     @unittest.skipUnless(shutil.which('vim'), 'System Vim required')
     def test_native_vim_cursor_motion_does_not_queue_a_bridge_redraw(self):
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             script = root / 'cursor.vim'
             script.write_text('''execute 'source ' . fnameescape($IPDB_BRIDGE)
 let before = map(timer_info(), 'v:val.id')
@@ -436,10 +445,10 @@ call assert_equal(before, map(timer_info(), 'v:val.id'))
 call writefile(v:errors, $IPDB_TEST_ERRORS)
 qa!
 ''')
-            env = dict(os.environ, IPDB_TMUX_SOCKET='', IPDB_TEST_ERRORS=str(root / 'errors'),
-                       IPDB_VIM_READY=str(root / 'ready'), IPDB_VIM_STATE=str(root / 'state'),
-                       IPDB_BRIDGE=str(Path(__file__).with_name('source_vim.vim').resolve()))
-            result = subprocess.run([shutil.which('vim'), '-N', '-u', 'NONE', '-i', 'NONE', '-n', '-es', '-S', str(script)],
+            env = dict(os.environ, IPDB_TMUX_SOCKET='', IPDB_TEST_ERRORS=(root / 'errors').as_posix(),
+                       IPDB_VIM_READY=(root / 'ready').as_posix(), IPDB_VIM_STATE=(root / 'state').as_posix(),
+                       IPDB_BRIDGE=Path(__file__).with_name('source_vim.vim').resolve().as_posix())
+            result = subprocess.run([shutil.which('vim'), '-N', '-u', 'NONE', '-i', 'NONE', '-n', '-es', '-S', script.as_posix()],
                                     env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual((root / 'errors').read_text(), '')
@@ -447,7 +456,7 @@ qa!
     @unittest.skipUnless(shutil.which('vim'), 'System Vim required')
     def test_vim_publishes_loaded_python_buffers(self):
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             first = root / 'One' / 'Shared.py'
             second = root / 'Two' / 'Shared.py'
             uppercase = root / 'UpperCase.PY'
@@ -473,14 +482,14 @@ call writefile([json_encode(snapshots)], $IPDB_TEST_ROOT . '/snapshots')
 qa!
 ''')
             env = dict(os.environ, IPDB_TMUX_SOCKET='', IPDB_VIM_CLOSE='', IPDB_TEST_ROOT=root.as_posix(),
-                       IPDB_VIM_READY=str(root / 'ready'), IPDB_VIM_STATE=str(root / 'state'),
+                       IPDB_VIM_READY=(root / 'ready').as_posix(), IPDB_VIM_STATE=(root / 'state').as_posix(),
                        IPDB_BRIDGE=Path(__file__).with_name('source_vim.vim').resolve().as_posix())
             result = subprocess.run([shutil.which('vim'), '-N', '-u', 'NONE', '-i', 'NONE', '-n', '-es', '-S', script.as_posix()],
                                     env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual((root / 'ready').read_text().strip(), 'ready')
             snapshots = json.loads((root / 'snapshots').read_text(encoding='utf-8'))
-            self.assertEqual([set(map(Path, paths)) for paths in snapshots],
+            self.assertEqual([{Path(path).resolve() for path in paths} for paths in snapshots],
                              [{first}, {first, second, uppercase}, {second, uppercase}])
 
     @unittest.skipUnless(sys.platform.startswith('linux') and shutil.which('vim') and shutil.which('tmux'), 'Linux Vim/tmux required')

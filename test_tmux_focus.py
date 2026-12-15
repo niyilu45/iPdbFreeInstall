@@ -120,9 +120,23 @@ class FocusTests(unittest.TestCase):
                     Wait(lambda: b'731922\r\n' in output, 'input after write all', 3)
                     for index in range(1, 26):
                         self.assertEqual((root / ('save{}.py'.format(index))).read_text().strip(), 'value = 1')
-                    for search in (b'/value\r', b'?value\r', b'/not_present_48291\r', b'/value\x1b'):
+                    for search in (b'/value\r', b'?value\r', b'/not_present_48291\r', b'/ipdb_cancel_search\x1b'):
                         os.write(master, b'\x17k')
                         Wait(lambda: Active() == '0', 'source before search')
+                        if search.endswith(b'\x1b'):
+                            # An Escape concatenated with Ctrl-W is Meta-Ctrl-W
+                            # on this PTY. Wait for Vim to process a standalone Escape.
+                            prompt = search[:-1].decode('ascii')
+
+                            def SearchVisible():
+                                return any(row.startswith(prompt) for row in
+                                           Call('capture-pane', '-p', '-t', 'debug:0.0').splitlines())
+
+                            os.write(master, search[:-1])
+                            Wait(SearchVisible, 'search command line visible')
+                            os.write(master, search[-1:])
+                            Wait(lambda: not SearchVisible(), 'search canceled by Escape')
+                            search = b''
                         marker = str(915000 + len(output)).encode('ascii')
                         os.write(master, search + b'\x17j!print(' + marker + b')\n')
                         Wait(lambda: marker + b'\r\n' in output, 'command lost after search ' + repr(search), 3)
