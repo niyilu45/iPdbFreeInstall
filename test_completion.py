@@ -111,6 +111,7 @@ class CompletionTests(unittest.TestCase):
         import io
         import portable_ipdb
         from IPython.terminal.debugger import TerminalPdb
+        from IPython.terminal.interactiveshell import TerminalInteractiveShell
         from prompt_toolkit.completion import CompleteEvent, Completion
         from prompt_toolkit.document import Document
         from unittest import mock
@@ -118,7 +119,10 @@ class CompletionTests(unittest.TestCase):
         native = mock.Mock()
         native.get_completions.return_value = [Completion('sample.py', start_position=-3)]
         session = SimpleNamespace(completer=native, complete_while_typing=True)
-        with mock.patch('IPython.terminal.debugger.PromptSession', return_value=session), \
+        # IPython 7.16 sets style only when it creates a real terminal prompt.
+        shell = TerminalInteractiveShell.instance()
+        with mock.patch.object(shell, 'style', None, create=True), \
+                mock.patch('IPython.terminal.debugger.PromptSession', return_value=session), \
                 mock.patch('IPython.terminal.debugger._use_simple_prompt', False, create=True):
             debugger = TerminalPdb(stdout=io.StringIO())
         loop = getattr(debugger, 'pt_loop', None)
@@ -196,6 +200,7 @@ class BufferCompletionTests(unittest.TestCase):
         import portable_ipdb
         from IPython.core.debugger import Pdb
         from IPython.terminal.debugger import TerminalPdb
+        from IPython.terminal.interactiveshell import TerminalInteractiveShell
         from prompt_toolkit.completion import CompleteEvent
         from prompt_toolkit.document import Document
 
@@ -203,7 +208,9 @@ class BufferCompletionTests(unittest.TestCase):
                  str(Path('Outside') / 'Module Name.PY')]
         output = io.StringIO()
         session = SimpleNamespace(completer=None, complete_while_typing=True)
-        with mock.patch('IPython.terminal.debugger.PromptSession', return_value=session), \
+        shell = TerminalInteractiveShell.instance()
+        with mock.patch.object(shell, 'style', None, create=True), \
+                mock.patch('IPython.terminal.debugger.PromptSession', return_value=session), \
                 mock.patch('IPython.terminal.debugger._use_simple_prompt', False, create=True):
             terminal = TerminalPdb(stdout=output)
         loop = getattr(terminal, 'pt_loop', None)
@@ -266,6 +273,23 @@ class BufferCompletionTests(unittest.TestCase):
             self.assertIn('stop only if value == 1', output)
             self.assertNotIn('Breakpoint 3 at ', output)
 
+    def test_extensionless_breakpoint_uses_python_buffer_stem(self):
+        import posixpath
+        from unittest import mock
+        import completion
+
+        uppercase = '/outside/BufferOnly.PY'
+        lowercase = '/inside/BufferOnly.py'
+        with mock.patch.object(completion, 'os', SimpleNamespace(path=posixpath)), \
+                mock.patch.object(completion, 'BufferFiles', return_value=[uppercase]) as buffers:
+            self.assertEqual(completion.ResolveBreakpointFile('BufferOnly'), uppercase)
+            self.assertEqual(completion.ResolveBreakpointFile('bufferonly'), 'bufferonly')
+            buffers.return_value = [uppercase, lowercase]
+            self.assertEqual(completion.ResolveBreakpointFile('BufferOnly.PY'), uppercase)
+            self.assertEqual(completion.ResolveBreakpointFile('BufferOnly.py'), lowercase)
+            with self.assertRaises(completion.AmbiguousBuffer):
+                completion.ResolveBreakpointFile('BufferOnly')
+
     def test_vim_python_buffers(self):
         import tempfile
         import json
@@ -278,7 +302,13 @@ class BufferCompletionTests(unittest.TestCase):
             path = str(Path(directory) / 'helper.py')
             Path(state + '.buffers').write_text(json.dumps([path, path, str(Path(directory) / 'notes.txt')]))
             with mock.patch.dict(os.environ, {'IPDB_VIM_STATE': state}):
-                self.assertEqual(BufferMatches('help'), [os.path.relpath(path)])
+                try:
+                    expected = os.path.relpath(path)
+                except ValueError:
+                    expected = path
+                self.assertEqual(BufferMatches('help'), [expected])
+                if os.name == 'nt':
+                    self.assertEqual(BufferMatches('HELP'), [expected])
                 self.assertEqual(BufferMatches('notes'), [])
                 with mock.patch('completion.os.path.relpath', side_effect=ValueError('different drive')):
                     self.assertEqual(BufferMatches('help'), [path])

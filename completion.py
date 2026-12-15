@@ -35,6 +35,7 @@ def ExplicitFilePath(text):
 
 def BufferMatches(text):
     matches = []
+    prefix = os.path.normcase(text)
     for path in BufferFiles():
         candidate = path
         if not os.path.isabs(text) and not os.path.splitdrive(text)[0]:
@@ -46,9 +47,9 @@ def BufferMatches(text):
                 pass  # Windows cannot make a path relative across drives.
         if os.altsep and os.altsep in text and os.sep not in text:
             candidate = candidate.replace(os.sep, os.altsep)
-        if os.path.normcase(candidate).startswith(os.path.normcase(text)):
+        if os.path.normcase(candidate).startswith(prefix):
             matches.append(text + candidate[len(text):])
-        elif not ExplicitFilePath(text) and os.path.basename(path).startswith(text):
+        elif not ExplicitFilePath(text) and os.path.normcase(os.path.basename(path)).startswith(prefix):
             matches.append(candidate)
     return sorted(set(matches))
 
@@ -83,8 +84,13 @@ def ResolveBreakpointFile(filename):
         if not absolute.lower().endswith('.py') and os.path.isfile(absolute + '.py'):
             return absolute + '.py'
         return filename
-    name = filename if filename.lower().endswith('.py') else filename + '.py'
-    paths = BuffersByName().get(os.path.normcase(name), ())
+    name = os.path.normcase(filename)
+    buffers = BuffersByName()
+    if name.lower().endswith('.py'):
+        paths = buffers.get(name, ())
+    else:
+        # Match the stem without assuming the on-disk extension is lower case.
+        paths = [path for basename, matches in buffers.items() if basename[:-3] == name for path in matches]
     if len(paths) > 1:
         raise AmbiguousBuffer(os.path.basename(paths[0]))
     return paths[0] if paths else filename

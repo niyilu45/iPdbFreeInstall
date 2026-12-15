@@ -105,12 +105,15 @@ def DisplayPath(filename):
     if sys.platform != 'win32' or filename.startswith('<'):
         return filename
     try:
-        resolved = str(Path(filename).resolve(strict=True))
-        if os.path.normcase(resolved) == os.path.normcase(os.path.abspath(filename)):
-            return resolved if os.path.isabs(filename) else os.path.relpath(resolved)
+        resolved = Path(filename).resolve(strict=True)
     except (OSError, RuntimeError, ValueError):
-        pass
-    return filename
+        return filename
+    if not os.path.isabs(filename):
+        try:
+            return os.path.relpath(resolved, Path.cwd().resolve())
+        except (OSError, RuntimeError, ValueError):
+            pass
+    return str(resolved)
 
 
 def SyntaxLocation(error):
