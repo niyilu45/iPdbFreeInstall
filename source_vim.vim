@@ -20,7 +20,12 @@ endif
 let s:swap_directory = expand('~/.cache/ipdb/vim-swap/') . getpid()
 try
   call mkdir(s:swap_directory, 'p', 0700)
-  let &directory = escape(s:swap_directory, ' ,') . '//'
+  let s:escaped_swap_directory = escape(s:swap_directory, ',')
+  let &directory = s:escaped_swap_directory . '//'
+  if has('win32')
+    " Fall back to the private directory if the encoded full path is too long.
+    let &directory .= ',' . s:escaped_swap_directory
+  endif
 catch
   echohl WarningMsg
   echom 'ipdb: could not create a private Vim swap directory: ' . v:exception
@@ -687,12 +692,13 @@ function! IpdbSourcePoll(timer) abort
       return
     endif
     if expand('%:p') !=# fnamemodify(state.file, ':p')
-      execute 'keepalt keepjumps hide edit ' . fnameescape(state.file)
+      " Automatic source changes must not leave the editor at a hit-enter prompt.
+      silent execute 'keepalt keepjumps hide edit ' . fnameescape(state.file)
     elseif !&modified
       let saved_autoread = &l:autoread
       try
         setlocal autoread
-        checktime
+        silent checktime
       finally
         let &l:autoread = saved_autoread
       endtry

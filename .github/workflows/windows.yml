@@ -22,6 +22,10 @@ jobs:
           Expand-Archive -LiteralPath $archive -DestinationPath $directory
           $vim = Get-ChildItem -LiteralPath $directory -Filter 'vim.exe' -File -Recurse | Select-Object -First 1
           if (!$vim) { throw 'Native vim.exe is missing from the archive' }
+          # Match installed gVim on the disposable runner so its first-run OLE dialog cannot block CI.
+          $gvim = Join-Path $vim.DirectoryName 'gvim.exe'
+          $registration = Start-Process -FilePath $gvim -ArgumentList '-silent', '-register' -WindowStyle Hidden -Wait -PassThru
+          if ($registration.ExitCode -ne 0) { throw 'Native gVim registration failed' }
           Add-Content -LiteralPath $env:GITHUB_PATH -Value $vim.DirectoryName
       - name: Check the offline bundle and command launcher
         shell: pwsh
