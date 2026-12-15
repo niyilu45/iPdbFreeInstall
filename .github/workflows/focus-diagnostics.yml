@@ -7,10 +7,6 @@ jobs:
   focus:
     runs-on: ubuntu-22.04
     timeout-minutes: 7
-    strategy:
-      fail-fast: false
-      matrix:
-        focus: ['on', 'off']
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -18,19 +14,21 @@ jobs:
           python-version: '3.9'
       - run: sudo apt-get update && sudo apt-get install -y vim-gtk3 tmux
       - run: |
-          tmux -V
-          vim --version | head -6
+          target=/tmp/focus-test/ipdb-linux-py39
           unzip -q dist/ipdb-linux-py39.zip -d /tmp/focus-test
-          cp source_vim.py source_vim.vim test_tmux_focus.py /tmp/focus-test/ipdb-linux-py39/
-          cd /tmp/focus-test/ipdb-linux-py39
-          focus=${{ matrix.focus }}
-            for iteration in $(seq 1 20); do
-              echo "::group::focus=$focus iteration=$iteration"
-              if IPDB_TEST_TRACE_FOCUS=1 IPDB_TEST_FOCUS_EVENTS="$focus" python -B -m unittest test_tmux_focus.FocusTests.test_first_chord_switches_focus_and_resets_table -v; then
-                echo "::endgroup::"
-              else
-                echo "::endgroup::"
-                echo "::warning::focus=$focus iteration=$iteration failed"
-                break
-              fi
-            done
+          cp test_tmux_focus.py "$target/"
+          cd "$target"
+          test=test_tmux_focus.FocusTests.test_switch_back_while_vim_is_forwarding_input
+          if python -B -m unittest "$test" -v > /tmp/ipdb-baseline.log 2>&1; then
+            cat /tmp/ipdb-baseline.log
+            echo 'Expected baseline to reproduce the Vim tty failure'
+            exit 1
+          fi
+          cat /tmp/ipdb-baseline.log
+          grep -F 'Vim switched its terminal to cooked mode during key forwarding' /tmp/ipdb-baseline.log
+          cp "$GITHUB_WORKSPACE/source_vim.vim" .
+          python -B -m unittest "$test" -v
+          for iteration in 1 2 3; do
+            echo "Rapid-switch stress run $iteration"
+            python -B -m unittest test_tmux_focus.FocusTests.test_first_chord_switches_focus_and_resets_table -v
+          done
