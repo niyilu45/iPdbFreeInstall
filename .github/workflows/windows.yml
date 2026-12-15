@@ -33,8 +33,14 @@ jobs:
           Expand-Archive -LiteralPath 'dist/ipdb-win32-py312.zip' -DestinationPath $env:RUNNER_TEMP
           Copy-Item -LiteralPath 'test_gvim.py' -Destination $bundleDirectory
           'UserInteractive = ' + [Environment]::UserInteractive
-          Get-Command 'gvim.exe' | Select-Object -ExpandProperty Source
+          $gvim = (Get-Command 'gvim.exe').Source
+          $dialogProbe = Join-Path $env:GITHUB_WORKSPACE '.github/workflows/Read-GvimDialog.ps1'
           Set-Location -LiteralPath $bundleDirectory
+          python -S -B -m unittest test_gvim.GvimTests.test_real_gui_source_plugins_syntax_and_restart -v
+          if ($LASTEXITCODE -eq 0) { exit 0 }
+          & $dialogProbe -GvimPath $gvim
+          $registration = Start-Process -FilePath $gvim -ArgumentList '-silent', '-register' -WindowStyle Hidden -Wait -PassThru
+          if ($registration.ExitCode -ne 0) { throw 'Native gVim registration failed' }
           python -S -B -m unittest test_gvim.GvimTests.test_real_gui_source_plugins_syntax_and_restart -v
       - name: Inspect stalled gVim windows
         if: failure()
