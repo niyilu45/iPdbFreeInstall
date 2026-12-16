@@ -452,13 +452,32 @@ class FocusTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             script = root / 'sample.py'
-            script.write_text('value = 1\n')
+            received = root / 'paste-input'
+            script.write_text(
+                'import os, sys, termios, tty\n'
+                'from pathlib import Path\n'
+                'fd = sys.stdin.fileno()\n'
+                'saved = termios.tcgetattr(fd)\n'
+                'payload = bytearray()\n'
+                'try:\n'
+                '    tty.setraw(fd)\n'
+                '    sys.stdout.write("\\x1b[?2004hRAW_PASTE_READY")\n'
+                '    sys.stdout.flush()\n'
+                '    while not payload.endswith(b"!"):\n'
+                '        payload.extend(os.read(fd, 64))\n'
+                'finally:\n'
+                '    sys.stdout.write("\\x1b[?2004l")\n'
+                '    sys.stdout.flush()\n'
+                '    termios.tcsetattr(fd, termios.TCSADRAIN, saved)\n'
+                'Path("paste-input").write_bytes(payload)\n')
             with self.LaunchTmux(root, script) as session:
                 master, process, output, _config, Wait, Call = session
 
                 def CommandPane():
                     return [row.rstrip() for row in Call('capture-pane', '-p', '-t', 'debug:0.1').splitlines()]
 
+                os.write(master, b'c\n')
+                Wait(lambda: 'RAW_PASTE_READY' in CommandPane(), 'debuggee requested bracketed paste')
                 os.write(master, b'\x17k')
                 Wait(lambda: Call('display-message', '-p', '-t', 'debug:0', '#{pane_index}') == '0',
                      'source before paste')
@@ -466,12 +485,9 @@ class FocusTests(unittest.TestCase):
                      r':execute "set t_PS=\<Esc>[200~ t_PE=\<Esc>[201~" | call writefile([], "paste-ready")')
                 Call('send-keys', '-t', 'debug:0.0', 'Enter')
                 Wait((root / 'paste-ready').exists, 'Vim paste decoding ready')
-                Call('send-keys', '-t', 'debug:0.0', '-l', '\x17j\x1b[200~!print(\n842762)\x1b[201~')
-                Wait(lambda: any('842762)' in row for row in CommandPane()), 'complete queued paste at the debugger prompt')
-                self.assertNotIn('842762', CommandPane())
-                self.assertFalse(any('SyntaxError' in row for row in CommandPane()))
-                os.write(master, b'\n')
-                Wait(lambda: '842762' in CommandPane(), 'executed pasted command')
+                Call('send-keys', '-t', 'debug:0.0', '-l', '\x17j\x1b[200~first\nsecond\x1b[201~!')
+                Wait(lambda: received.exists() and received.stat().st_size, 'debuggee received queued paste')
+                self.assertEqual(received.read_bytes(), b'\x1b[200~first\nsecond\x1b[201~!')
                 os.write(master, b'q\n')
                 Wait(lambda: b'Press Enter' in output, 'exit prompt')
                 os.write(master, b'\n')

@@ -839,8 +839,9 @@ function! s:SendTmuxKeys(tmux, target, keys) abort
   endif
 endfunction
 
-let s:paste_start = str2list("\<Esc>[200~")
-let s:paste_end = str2list("\<Esc>[201~")
+" CSI 200~ and CSI 201~, as byte lists for Vim versions before str2list().
+let s:paste_start = [27, 91, 50, 48, 48, 126]
+let s:paste_end = [27, 91, 50, 48, 49, 126]
 function! s:ForwardTmuxInput(tmux, target) abort
   let input = s:ReadTmuxTypeahead()
   let target = shellescape(a:target)
