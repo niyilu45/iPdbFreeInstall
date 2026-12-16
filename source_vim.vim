@@ -797,24 +797,31 @@ endfunction
 
 function! s:ReadTmuxTypeahead() abort
   " Newer Vim's getchar() reduces a recognized bracketed paste to one key.
-  " Read both protocol delimiters verbatim during the pane handoff.
+  " Give the delimiters private key codes so Vim neither consumes the paste
+  " nor decodes unclaimed CSI 200~/201~ as Unicode code points.
   let paste_options = {}
-  for name in ['t_PS', 't_PE']
-    if exists('&' . name) && !empty(eval('&' . name))
-      let paste_options[name] = eval('&' . name)
-      execute 'noautocmd let &' . name . " = ''"
-    endif
-  endfor
   let input = []
   let pasting = 0
   try
+    for [name, alias, delimiter] in [['t_PS', 't_zP', "\<Esc>[200~"], ['t_PE', 't_zQ', "\<Esc>[201~"]]
+      let paste_options[name] = exists('&' . name) ? eval('&' . name) : ''
+      let paste_options[alias] = exists('&' . alias) ? eval('&' . alias) : ''
+      execute 'noautocmd let &' . name . " = ''"
+      execute 'noautocmd let &' . alias . ' = delimiter'
+    endfor
     while 1
       let pending = getchar(1)
       if pending is 0 || (pending is 23 && !pasting)
         break
       endif
       let character = getchar(0)
-      if character isnot 0
+      if character is# "\<t_zP>"
+        call extend(input, s:paste_start)
+        let pasting = 1
+      elseif character is# "\<t_zQ>"
+        call extend(input, s:paste_end)
+        let pasting = 0
+      elseif character isnot 0
         call add(input, character)
         if character is 126
           if input[-6 : ] ==# s:paste_start

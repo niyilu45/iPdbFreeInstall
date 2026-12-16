@@ -485,9 +485,11 @@ class FocusTests(unittest.TestCase):
                      r':execute "set t_PS=\<Esc>[200~ t_PE=\<Esc>[201~" | call writefile([], "paste-ready")')
                 Call('send-keys', '-t', 'debug:0.0', 'Enter')
                 Wait((root / 'paste-ready').exists, 'Vim paste decoding ready')
-                Call('send-keys', '-t', 'debug:0.0', '-l', '\x17j\x1b[200~first\nsecond\x1b[201~!')
+                Call('send-keys', '-t', 'debug:0.0', '-l',
+                     '\x17j\u00c8\x1b[200~first\n\u00c8\u00c9second\x1b[201~\u00c9!')
                 Wait(lambda: received.exists() and received.stat().st_size, 'debuggee received queued paste')
-                self.assertEqual(received.read_bytes(), b'\x1b[200~first\nsecond\x1b[201~!')
+                self.assertEqual(received.read_bytes(),
+                                 '\u00c8\x1b[200~first\n\u00c8\u00c9second\x1b[201~\u00c9!'.encode('utf-8'))
                 os.write(master, b'q\n')
                 Wait(lambda: b'Press Enter' in output, 'exit prompt')
                 os.write(master, b'\n')
