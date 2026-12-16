@@ -5,6 +5,10 @@ on:
 jobs:
   terminal:
     runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        revision: [baseline, fixed]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -14,6 +18,9 @@ jobs:
       - run: |
           unzip -q dist/ipdb-linux-py39.zip -d /tmp/ipdb-window-test
           cp test_tmux_focus.py /tmp/ipdb-window-test/ipdb-linux-py39/
+          if test '${{ matrix.revision }}' = fixed; then
+            cp source_vim.vim /tmp/ipdb-window-test/ipdb-linux-py39/
+          fi
           cd /tmp/ipdb-window-test/ipdb-linux-py39
           python -B -m unittest -v \
             test_tmux_focus.FocusTests.test_focus_switch_keeps_terminal_reports_out_of_input \

@@ -268,9 +268,10 @@ class FocusTests(unittest.TestCase):
                 Wait(lambda: Active() == '0', 'source focus for queued reports')
                 # Simulate a Vim terminfo without focus termcodes. Full reports can
                 # still be delivered when a terminal mode enables focus tracking.
-                os.write(master, b':set <FocusGained>= <FocusLost>= | echom "FOCUS_READY"\r')
-                Wait(lambda: 'FOCUS_READY' in Call('capture-pane', '-p', '-t', 'debug:0.0').splitlines(),
-                     'Vim ready for raw focus reports')
+                Call('send-keys', '-t', 'debug:0.0', '-l',
+                     ':set <FocusGained>= <FocusLost>= | call writefile([], "focus-ready")')
+                Call('send-keys', '-t', 'debug:0.0', 'Enter')
+                Wait((root / 'focus-ready').exists, 'Vim ready for raw focus reports')
                 Call('send-keys', '-t', 'debug:0.0', '-l', '\x17j\x1b[O\x1b[I[O[I!')
                 Wait(lambda: received.exists() and received.stat().st_size > 0, 'script received input')
                 self.assertEqual(received.read_bytes(), b'[O[I!')
@@ -461,12 +462,14 @@ class FocusTests(unittest.TestCase):
                 os.write(master, b'\x17k')
                 Wait(lambda: Call('display-message', '-p', '-t', 'debug:0', '#{pane_index}') == '0',
                      'source before paste')
-                os.write(master, br':execute "set t_PS=\<Esc>[200~ t_PE=\<Esc>[201~" | echom "PASTE_READY"' + b'\r')
-                Wait(lambda: 'PASTE_READY' in Call('capture-pane', '-p', '-t', 'debug:0.0').splitlines(),
-                     'Vim paste decoding ready')
-                Call('send-keys', '-t', 'debug:0.0', '-l', '\x17j\x1b[200~!print(842762)\x1b[201~')
-                Wait(lambda: 'ipdb> !print(842762)' in CommandPane(), 'complete queued paste at the debugger prompt')
+                Call('send-keys', '-t', 'debug:0.0', '-l',
+                     r':execute "set t_PS=\<Esc>[200~ t_PE=\<Esc>[201~" | call writefile([], "paste-ready")')
+                Call('send-keys', '-t', 'debug:0.0', 'Enter')
+                Wait((root / 'paste-ready').exists, 'Vim paste decoding ready')
+                Call('send-keys', '-t', 'debug:0.0', '-l', '\x17j\x1b[200~!print(\n842762)\x1b[201~')
+                Wait(lambda: any('842762)' in row for row in CommandPane()), 'complete queued paste at the debugger prompt')
                 self.assertNotIn('842762', CommandPane())
+                self.assertFalse(any('SyntaxError' in row for row in CommandPane()))
                 os.write(master, b'\n')
                 Wait(lambda: '842762' in CommandPane(), 'executed pasted command')
                 os.write(master, b'q\n')
