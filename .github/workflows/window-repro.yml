@@ -4,24 +4,37 @@ on:
     branches: [codex/ipdb-window-repro]
 jobs:
   terminal:
-    runs-on: ubuntu-22.04
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
-        revision: [baseline, fixed]
+        include:
+          - revision: baseline
+            runner: ubuntu-22.04
+            python: '3.9'
+            tag: py39
+          - revision: fixed
+            runner: ubuntu-22.04
+            python: '3.9'
+            tag: py39
+          - revision: fixed
+            runner: ubuntu-latest
+            python: '3.12'
+            tag: py312
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.9'
+          python-version: ${{ matrix.python }}
       - run: sudo apt-get update && sudo apt-get install -y vim-gtk3 tmux
       - run: |
-          unzip -q dist/ipdb-linux-py39.zip -d /tmp/ipdb-window-test
-          cp test_tmux_focus.py /tmp/ipdb-window-test/ipdb-linux-py39/
+          bundle=ipdb-linux-${{ matrix.tag }}
+          unzip -q "dist/$bundle.zip" -d /tmp/ipdb-window-test
+          cp test_tmux_focus.py "/tmp/ipdb-window-test/$bundle/"
           if test '${{ matrix.revision }}' = fixed; then
-            cp source_vim.vim /tmp/ipdb-window-test/ipdb-linux-py39/
+            cp source_vim.vim "/tmp/ipdb-window-test/$bundle/"
           fi
-          cd /tmp/ipdb-window-test/ipdb-linux-py39
+          cd "/tmp/ipdb-window-test/$bundle"
           python -B -m unittest -v \
             test_tmux_focus.FocusTests.test_focus_switch_keeps_terminal_reports_out_of_input \
             test_tmux_focus.FocusTests.test_switch_replays_a_complete_queued_bracketed_paste

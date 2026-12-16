@@ -797,24 +797,31 @@ endfunction
 
 function! s:ReadTmuxTypeahead() abort
   " Newer Vim's getchar() reduces a recognized bracketed paste to one key.
-  " Read both protocol delimiters verbatim during the pane handoff.
+  " Give the delimiters private key codes so Vim neither consumes the paste
+  " nor decodes unclaimed CSI 200~/201~ as Unicode code points.
   let paste_options = {}
-  for name in ['t_PS', 't_PE']
-    if exists('&' . name) && !empty(eval('&' . name))
-      let paste_options[name] = eval('&' . name)
-      execute 'noautocmd let &' . name . " = ''"
-    endif
-  endfor
   let input = []
   let pasting = 0
   try
+    for [name, alias, delimiter] in [['t_PS', 't_zP', "\<Esc>[200~"], ['t_PE', 't_zQ', "\<Esc>[201~"]]
+      let paste_options[name] = exists('&' . name) ? eval('&' . name) : ''
+      let paste_options[alias] = exists('&' . alias) ? eval('&' . alias) : ''
+      execute 'noautocmd let &' . name . " = ''"
+      execute 'noautocmd let &' . alias . ' = delimiter'
+    endfor
     while 1
       let pending = getchar(1)
       if pending is 0 || (pending is 23 && !pasting)
         break
       endif
       let character = getchar(0)
-      if character isnot 0
+      if character is# "\<t_zP>"
+        call extend(input, s:paste_start)
+        let pasting = 1
+      elseif character is# "\<t_zQ>"
+        call extend(input, s:paste_end)
+        let pasting = 0
+      elseif character isnot 0
         call add(input, character)
         if character is 126
           if input[-6 : ] ==# s:paste_start
@@ -903,6 +910,48 @@ function! s:ForwardTmuxInput(tmux, target) abort
   call s:SendTmuxKeys(a:tmux, target, keys)
 endfunction
 
+function! s:FocusConEmuDebugger() abort
+  let worker = job_start([$IPDB_CONEMU_PYTHON, $IPDB_CONEMU_LAUNCHER, '--focus-debugger'],
+        \ {'out_mode': 'nl', 'err_io': 'out'})
+  if job_status(worker) ==# 'fail'
+    echom '[ipdb] Could not start the ConEmu focus helper'
+    return
+  endif
+  let channel = job_getchannel(worker)
+  let reply = ch_read(channel, {'timeout': 3000})
+  if reply !=# 'ready'
+    call job_stop(worker)
+    echom empty(reply) ? '[ipdb] Waiting for the debugger pane timed out' : reply
+    return
+  endif
+
+  " The next keys may already have entered Vim before the pane changed.
+  " Send them to the debugger while still inside the navigation mapping.
+  let pending = []
+  let special = {"\<BS>": 8, "\<Del>": 'Delete', "\<Left>": 'Left', "\<Right>": 'Right',
+        \ "\<Up>": 'Up', "\<Down>": 'Down', "\<Home>": 'Home', "\<End>": 'End',
+        \ "\<PageUp>": 'PageUp', "\<PageDown>": 'PageDown', "\<S-Tab>": 'BackTab'}
+  while 1
+    let key = getchar(0)
+    if key is 0
+      break
+    endif
+    if type(key) == type(0)
+      call add(pending, key)
+    elseif has_key(special, key)
+      call add(pending, special[key])
+    endif
+  endwhile
+  if !empty(pending)
+    call ch_sendraw(channel, json_encode(pending) . "\n")
+    let reply = ch_read(channel, {'timeout': 3000})
+    if reply !=# 'forwarded'
+      echom empty(reply) ? '[ipdb] Sending queued keys to the debugger timed out' : reply
+    endif
+  endif
+  call ch_close_in(channel)
+endfunction
+
 function! IpdbWindowMove(direction) abort
   if s:tmux_view || s:windows_console_view
     call s:TrackSourceHeights()
@@ -931,6 +980,9 @@ function! IpdbWindowMove(direction) abort
       call s:ForwardTmuxInput(tmux, target)
       return
     endif
+  elseif s:conemu_keys && a:direction ==# 'j' && exists('*job_start')
+        \ && !empty($IPDB_CONEMU_PYTHON) && !empty($IPDB_CONEMU_LAUNCHER)
+    call s:FocusConEmuDebugger()
   elseif s:conemu_keys
     let offset = {'h': [-1, 0], 'j': [0, 1], 'k': [0, -1], 'l': [1, 0]}[a:direction]
     call s:RunConEmuCommand(['IPDB_CONEMU_HELPER'], ['-GuiMacro:' . $ConEmuServerPID, 'Split', '2'] + offset)
