@@ -264,10 +264,16 @@ class FocusTests(unittest.TestCase):
                 # Read the pane's raw input to detect reports even when readline masks them.
                 os.write(master, b'c\n')
                 Wait(ready.exists, 'script waiting for terminal input')
-                SwitchAwayAndBack()
-                os.write(master, b'[O!')
+                os.write(master, b'\x17k')
+                Wait(lambda: Active() == '0', 'source focus for queued reports')
+                # Simulate a Vim terminfo without focus termcodes. Full reports can
+                # still be delivered when a terminal mode enables focus tracking.
+                os.write(master, b':set <FocusGained>= <FocusLost>= | echom "FOCUS_READY"\r')
+                Wait(lambda: 'FOCUS_READY' in Call('capture-pane', '-p', '-t', 'debug:0.0').splitlines(),
+                     'Vim ready for raw focus reports')
+                Call('send-keys', '-t', 'debug:0.0', '-l', '\x17j\x1b[O\x1b[I[O[I!')
                 Wait(lambda: received.exists() and received.stat().st_size > 0, 'script received input')
-                self.assertEqual(received.read_bytes(), b'[O!')
+                self.assertEqual(received.read_bytes(), b'[O[I!')
                 os.write(master, b'q\n')
                 Wait(lambda: b'Press Enter' in output, 'exit prompt')
                 os.write(master, b'\n')
@@ -436,6 +442,33 @@ class FocusTests(unittest.TestCase):
                     os.write(master, (r':call feedkeys("\<C-w>j' + sequence + '", "mt")' + '\r').encode())
                     Wait(lambda: result in Call('capture-pane', '-p', '-t', 'debug:0.1').splitlines(),
                          'missing forwarded editing keys for ' + sequence, 3)
+                os.write(master, b'q\n')
+                Wait(lambda: b'Press Enter' in output, 'exit prompt')
+                os.write(master, b'\n')
+                self.assertEqual(process.wait(timeout=10), 0)
+
+    def test_switch_replays_a_complete_queued_bracketed_paste(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            script = root / 'sample.py'
+            script.write_text('value = 1\n')
+            with self.LaunchTmux(root, script) as session:
+                master, process, output, _config, Wait, Call = session
+
+                def CommandPane():
+                    return [row.rstrip() for row in Call('capture-pane', '-p', '-t', 'debug:0.1').splitlines()]
+
+                os.write(master, b'\x17k')
+                Wait(lambda: Call('display-message', '-p', '-t', 'debug:0', '#{pane_index}') == '0',
+                     'source before paste')
+                os.write(master, br':execute "set t_PS=\<Esc>[200~ t_PE=\<Esc>[201~" | echom "PASTE_READY"' + b'\r')
+                Wait(lambda: 'PASTE_READY' in Call('capture-pane', '-p', '-t', 'debug:0.0').splitlines(),
+                     'Vim paste decoding ready')
+                Call('send-keys', '-t', 'debug:0.0', '-l', '\x17j\x1b[200~!print(842762)\x1b[201~')
+                Wait(lambda: 'ipdb> !print(842762)' in CommandPane(), 'complete queued paste at the debugger prompt')
+                self.assertNotIn('842762', CommandPane())
+                os.write(master, b'\n')
+                Wait(lambda: '842762' in CommandPane(), 'executed pasted command')
                 os.write(master, b'q\n')
                 Wait(lambda: b'Press Enter' in output, 'exit prompt')
                 os.write(master, b'\n')

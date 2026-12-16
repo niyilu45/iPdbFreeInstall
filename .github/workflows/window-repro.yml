@@ -1,0 +1,20 @@
+name: Reproduce Linux window input issues
+on:
+  push:
+    branches: [codex/ipdb-window-repro]
+jobs:
+  terminal:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.9'
+      - run: sudo apt-get update && sudo apt-get install -y vim-gtk3 tmux
+      - run: |
+          unzip -q dist/ipdb-linux-py39.zip -d /tmp/ipdb-window-test
+          cp test_tmux_focus.py /tmp/ipdb-window-test/ipdb-linux-py39/
+          cd /tmp/ipdb-window-test/ipdb-linux-py39
+          python -B -m unittest -v \
+            test_tmux_focus.FocusTests.test_focus_switch_keeps_terminal_reports_out_of_input \
+            test_tmux_focus.FocusTests.test_switch_replays_a_complete_queued_bracketed_paste
