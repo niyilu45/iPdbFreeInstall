@@ -9,6 +9,23 @@ import time
 import unittest
 
 
+def CommandOutput(output, first_row=None):
+    if first_row is None:
+        return re.sub(br'\x1b\[\?2004[hl]\r?', b'', output)
+    positions = re.split(br'\x1b\[(\d+);(\d+)H', output)
+    rows = []
+    for index in range(1, len(positions), 3):
+        row, column, text = positions[index:index + 3]
+        if int(row) >= first_row and column == b'1':
+            line = re.sub(br'\x1b\[[0-?]*[ -/]*[@-~]', b'', text).rstrip()
+            rows.append(line)
+    return b'\r\n' + b'\r\n'.join(rows) + b'\r\n'
+
+
+def HasPrompt(output):
+    return re.search(br'(?:^|[\r\n])ipdb> *(?=[\r\n\x1b]|$)', output)
+
+
 class KeyPreservationTests(unittest.TestCase):
     def test_unknown_window_chord_is_forwarded(self):
         from terminal_keys import PaneKeys
@@ -82,7 +99,7 @@ class InputParityTests(unittest.TestCase):
                         os.chdir(directory)
                         os.execve(sys.executable, [sys.executable, '-S', str(launcher), mode, str(script)], environment)
 
-                    def ReadUntil(marker, prompt_after=False):
+                    def ReadUntil(marker=None, prompt_after=False):
                         output = bytearray()
                         deadline = time.monotonic() + 10
                         while time.monotonic() < deadline:
@@ -94,20 +111,22 @@ class InputParityTests(unittest.TestCase):
                                 if not chunk:
                                     break
                                 output.extend(chunk)
-                                # Older readline builds put a bracketed-paste toggle
-                                # and carriage return immediately before command output.
-                                visible = re.sub(br'\x1b\[\?2004[hl]\r?', b'', output)
+                                visible = CommandOutput(output, 17 if mode == '--tui' else None)
+                                if marker is None:
+                                    if HasPrompt(visible):
+                                        return visible
+                                    continue
                                 position = visible.find(marker)
-                                if position >= 0 and (not prompt_after or b'ipdb> ' in visible[position + len(marker):]):
+                                if position >= 0 and (not prompt_after or HasPrompt(visible[position + len(marker):])):
                                     return visible
                         self.fail('Missing {!r}: {!r}'.format(marker, bytes(output[-2000:])))
 
-                    def Command(command):
+                    def Command(command, marker=None):
                         os.write(master, command + b'\n')
-                        return ReadUntil(b'ipdb> ')
+                        return ReadUntil(marker, prompt_after=marker is not None)
 
                     try:
-                        ReadUntil(b'ipdb> ')
+                        ReadUntil()
                         if timed:
                             Command(b'rt')
                         else:
@@ -122,7 +141,7 @@ class InputParityTests(unittest.TestCase):
                         os.write(master, resume + b'\n')
                         ReadUntil(b'LOOP_READY')
                         os.write(master, (b'\n' * 32 if queued else b'') + b'\x03')
-                        ReadUntil(b'ipdb> ')
+                        ReadUntil()
                         if queued:
                             # Uncanceled blank lines would continue the infinite loop before this query.
                             os.write(master, b'p token\n')
@@ -135,15 +154,15 @@ class InputParityTests(unittest.TestCase):
                             paused_report = report_path.read_text(encoding='utf-8')
                             self.assertRegex(paused_report, r'(?m)^events:\s+Time\s*$')
                             self.assertRegex(paused_report, r'(?m)^fn=BeforeLoop:\d+$')
-                        backtrace = Command(b'bt')
+                        backtrace = Command(b'bt', b'#1 Outer at ')
                         self.assertRegex(backtrace, br'\* #0 Inner at [^\r\n]+loop\.py:[67]\b')
                         self.assertRegex(backtrace, br'#1 Outer at [^\r\n]+loop\.py:10\b')
-                        self.assertRegex(Command(b'p token'), br'\r?\n1439811\r?\n')
+                        self.assertRegex(Command(b'p token', b'\n1439811\r\n'), br'\r?\n1439811\r?\n')
                         Command(b'n')
-                        self.assertRegex(Command(b'bt'), br'\* #0 Inner at [^\r\n]+loop\.py:[67]\b')
+                        self.assertRegex(Command(b'bt', b'#1 Outer at '), br'\* #0 Inner at [^\r\n]+loop\.py:[67]\b')
                         Command(b'!gate[0] = False')
                         os.write(master, b'c\n')
-                        done = ReadUntil(b'ipdb> ')
+                        done = ReadUntil(b'DONE_VALUE 1439811', prompt_after=True)
                         self.assertIn(b'DONE_VALUE 1439811', done)
                         if timed:
                             self.assertEqual(list(cache.glob('callgrind.out.*')), [report_path])
@@ -184,7 +203,7 @@ class InputParityTests(unittest.TestCase):
                 fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 30, 120, 0, 0))
                 process = subprocess.Popen([sys.executable, '-S', str(Path(__file__).resolve().parent / 'portable_ipdb.py'), mode, str(script)], stdin=slave, stdout=slave, stderr=slave, env=dict(os.environ, TERM='xterm-256color', IPYTHONDIR=directory))
 
-                def ReadPrompt():
+                def ReadPrompt(expected=None):
                     output = bytearray()
                     deadline = time.time() + 15
                     while time.time() < deadline:
@@ -193,7 +212,13 @@ class InputParityTests(unittest.TestCase):
                                 output.extend(os.read(master, 65536))
                             except OSError:
                                 break
-                            if b'ipdb>' in output:
+                            start = 0
+                            if expected is not None:
+                                start = output.find(expected)
+                                if start < 0:
+                                    continue
+                                start += len(expected)
+                            if HasPrompt(CommandOutput(output[start:], 16 if mode == '--tui' else None)):
                                 return bytes(output)
                     self.fail('No prompt: {!r}'.format(bytes(output[-2000:])))
 
@@ -201,13 +226,17 @@ class InputParityTests(unittest.TestCase):
                     ReadPrompt()
                     os.write(master, b'n\n')
                     ReadPrompt()
-                    for command in (b'p valuX\x7fe\n', b'p valuX\x08e\n', b'p val\t\n', b'p valXue\x1b[D\x1b[D\x7f\n'):
+                    for command, expected in (
+                            (b'p valuX\x7fe+1001\n', b'1042'),
+                            (b'p valuX\x08e+1002\n', b'1043'),
+                            (b'p val\t+1003\n', b'1044'),
+                            (b'p valXue+1004' + b'\x1b[D' * 7 + b'\x7f\n', b'1045')):
                         os.write(master, command)
-                        output = ReadPrompt()
-                        self.assertIn(b'41', output)
+                        output = ReadPrompt(expected)
+                        self.assertIn(expected, output)
                         self.assertNotIn(b'NameError', output)
                     os.write(master, b'\x1b[A\n')
-                    self.assertIn(b'41', ReadPrompt())
+                    self.assertIn(b'1045', ReadPrompt(b'1045'))
                     os.write(master, b'q\n')
                     process.wait(timeout=10)
                     self.assertEqual(process.returncode, 0)
