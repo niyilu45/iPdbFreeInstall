@@ -12,6 +12,23 @@ import threading
 import time
 
 
+def KonsoleRaster(window, source_rows, terminal_rows):
+    image = subprocess.check_output(['import', '-silent', '-window', window, '-depth', '8', 'ppm:-'])
+    magic, size, depth, pixels = image.split(b'\n', 3)
+    width, height = map(int, size.split())
+    if magic != b'P6' or depth != b'255' or len(pixels) != width * height * 3:
+        raise RuntimeError('Unexpected Konsole raster format')
+    row_height = height / terminal_rows
+    top, bottom = int(row_height), int(row_height * (source_rows - 2))
+    left, right = 4, width - 32
+    if bottom <= top or right <= left:
+        raise RuntimeError('Konsole source region is too small to compare')
+    cropped = b''.join(pixels[(row * width + left) * 3:(row * width + right) * 3]
+                      for row in range(top, bottom))
+    header = 'P6\n{} {}\n255\n'.format(right - left, bottom - top).encode('ascii')
+    return header + cropped
+
+
 def Main():
     import fcntl
     import pty
@@ -21,11 +38,14 @@ def Main():
     parser.add_argument('--output', required=True)
     parser.add_argument('--export-size', action='store_true')
     parser.add_argument('--konsole', action='store_true')
+    parser.add_argument('--verify-raster', action='store_true')
     parser.add_argument('--stress-content', action='store_true')
     parser.add_argument('--vim-term')
     parser.add_argument('--source-rows', type=int, default=15)
     parser.add_argument('--swap-conflict', action='store_true')
     args = parser.parse_args()
+    if args.verify_raster and not args.konsole:
+        parser.error('--verify-raster requires --konsole')
     root = Path(args.output).resolve()
     if (root / 'results.json').exists():
         parser.error('Choose a new output directory to preserve previous evidence')
@@ -195,10 +215,54 @@ def Main():
             time.sleep(0.25)
             Check('interleaved-step-' + str(number), helpers, 'HELPER')
         if args.konsole:
-            windows = subprocess.check_output(['xdotool', 'search', '--pid', str(process.pid), '--class', 'konsole'], env=env, text=True).splitlines()
+            def Windows():
+                return subprocess.check_output(
+                    ['xdotool', 'search', '--pid', str(process.pid), '--class', 'konsole'],
+                    env=env, text=True).splitlines()
+
+            Wait(Windows, 'Konsole test window')
+            windows = Windows()
             if not windows:
                 raise RuntimeError('Konsole test window not found')
             window = windows[-1]
+            if args.verify_raster:
+                def RasterCheck(name):
+                    # Leave focus on the command pane so Vim's blinking cursor
+                    # and the active boundary cannot affect the source crop.
+                    client, height = Tmux('list-clients', '-t', 'debug', '-F',
+                                          '#{client_name} #{client_height}').strip().split()
+                    rows = int(Tmux('display-message', '-p', '-t', 'debug:0.0', '#{pane_height}'))
+
+                    def Stable():
+                        previous = KonsoleRaster(window, rows, int(height))
+                        for _ in range(10):
+                            time.sleep(0.1)
+                            current = KonsoleRaster(window, rows, int(height))
+                            if current == previous:
+                                return current
+                            previous = current
+                        raise RuntimeError('Konsole source raster never settled')
+
+                    before = Stable()
+                    Tmux('refresh-client', '-t', client)
+                    time.sleep(0.2)
+                    after = Stable()
+                    ok = before == after
+                    if not ok:
+                        (root / (name + '-before.ppm')).write_bytes(before)
+                        (root / (name + '-after.ppm')).write_bytes(after)
+                    records.append({'case': name, 'ok': ok,
+                                    'changed_bytes': sum(a != b for a, b in zip(before, after))})
+                    print(name, 'PASS' if ok else 'FAIL', flush=True)
+
+                for key in ('G', '8G', '65G', 'C-d', 'C-u', 'C-f', 'C-b'):
+                    Tmux('select-pane', '-t', 'debug:0.0')
+                    Tmux('send-keys', '-t', 'debug:0.0', key)
+                    Tmux('select-pane', '-t', 'debug:0.1')
+                    Debug('!print("raster_' + key + '")', 'raster_' + key)
+                    RasterCheck('raster-focus-' + key)
+                Debug('!print("\\n".join("RASTER_SCROLL_%04d" % i for i in range(150)))', 'RASTER_SCROLL_0149')
+                RasterCheck('raster-debugger-pane-scroll')
             for direction in ('5', '4'):
                 subprocess.check_call(['xdotool', 'mousemove', '--window', window, '120', '100', 'click', '--repeat', '8', '--delay', '30', direction], env=env)
                 time.sleep(0.2)

@@ -25,3 +25,24 @@ jobs:
           python -B -m unittest -v \
             test_tmux_focus.FocusTests.test_focus_switch_keeps_terminal_reports_out_of_input \
             test_tmux_focus.FocusTests.test_switch_replays_a_complete_queued_bracketed_paste
+  konsole:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.9'
+      - run: sudo apt-get update && sudo apt-get install -y vim-gtk3 tmux konsole xdotool imagemagick xvfb dbus-x11
+      - run: |
+          unzip -q dist/ipdb-linux-py39.zip -d /tmp/ipdb-konsole-test
+          cp source_vim.vim repro_source_render.py /tmp/ipdb-konsole-test/ipdb-linux-py39/
+          cd /tmp/ipdb-konsole-test/ipdb-linux-py39
+          dbus-run-session -- xvfb-run -a -s '-screen 0 2560x1600x24' python -B repro_source_render.py --konsole --verify-raster --vim-term screen-256color --output /tmp/ipdb-konsole-raster
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: konsole-render-evidence
+          path: |
+            /tmp/ipdb-konsole-raster/results.json
+            /tmp/ipdb-konsole-raster/*.ppm
