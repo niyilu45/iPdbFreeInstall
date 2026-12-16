@@ -29,6 +29,18 @@ class KeyPreservationTests(unittest.TestCase):
         self.assertEqual(PaneKeys().Feed(b'\x1b[<1;bad', True, 10),
                          [('input', b'\x1b[<1;b'), ('input', b'a'), ('input', b'd')])
 
+    def test_focus_reports_do_not_leave_text_or_break_window_chords(self):
+        from terminal_keys import PaneKeys
+        keys = PaneKeys()
+        self.assertEqual(keys.Feed(b'\x17\x1b[', True, 10), [])
+        self.assertEqual(keys.Feed(b'Oj\x1b', True, 10), [('focus', 'j')])
+        self.assertEqual(keys.Feed(b'[I[O[I', True, 10),
+                         [('input', bytes([value])) for value in b'[O[I'])
+        self.assertEqual(keys.Feed(b'\x1b\x17k', True, 10),
+                         [('input', b'\x1b'), ('focus', 'k')])
+        self.assertEqual(keys.Feed(b'\x17\x1b[', True, 10), [])
+        self.assertEqual(keys.TakePending(), b'\x17\x1b[')
+
 
 @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux PTY required')
 class InputParityTests(unittest.TestCase):

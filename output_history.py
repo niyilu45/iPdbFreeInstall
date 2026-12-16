@@ -13,8 +13,7 @@ class OutputHistory:
 
     def Tail(self, limit=100):
         lines = list(self.screen.history.top) + [self.screen.buffer[index] for index in range(self.screen.lines)]
-        result = [''.join(line.get(column, self.screen.default_char).data
-                          for column in range(self.screen.columns)).rstrip() for line in lines]
+        result = [''.join(cell.data for _, cell in self.VisibleCells(line)).rstrip() for line in lines]
         while result and not result[-1]:
             result.pop()
         return '\n'.join(result[-limit:])
@@ -30,6 +29,15 @@ class OutputHistory:
             if any(cell.data.strip() for cell in screen.buffer[row].values()):
                 last = max(last, row)
         previous.extend(screen.buffer[row] for row in range(last + 1))
+        if columns != screen.columns:
+            edge = min(columns, screen.columns) - 1
+            for line in previous:
+                for column in tuple(line):
+                    if column > edge:
+                        del line[column]
+                cell = line.get(edge)
+                if cell is not None and wcswidth(cell.data) == 2:
+                    line[edge] = cell._replace(data=' ')
         start = min(cursor, max(0, len(previous) - rows))
         screen.columns, screen.lines = columns, rows
         screen.buffer.clear()
@@ -43,6 +51,23 @@ class OutputHistory:
         screen.cursor.x = min(screen.cursor.x, columns)
         screen.set_margins()
         screen.dirty.update(range(rows))
+
+    def VisibleCells(self, line):
+        default = self.screen.default_char
+        columns = self.screen.columns
+        column = 0
+        while column < columns:
+            cell = line.get(column, default)
+            if not cell.data:
+                cell = cell._replace(data=' ')
+            elif wcswidth(cell.data) == 2:
+                if column + 1 < columns and not line.get(column + 1, default).data:
+                    yield column, cell
+                    column += 2
+                    continue
+                cell = cell._replace(data=' ')
+            yield column, cell
+            column += 1
 
     @staticmethod
     def Style(cell):
@@ -62,32 +87,28 @@ class OutputHistory:
                     pass
         return '\x1b[' + ';'.join(codes) + 'm'
 
-    def Render(self, top):
+    def Render(self, top, rows=None):
         screen = self.screen
         last = screen.columns - 1
         output = []
-        for index in range(screen.lines):
+        indices = range(screen.lines) if rows is None else sorted(rows)
+        for index in indices:
             output.append('\x1b[{};1H'.format(top + index))
             line = screen.buffer[index]
             last_attrs = None
-            for column in range(screen.columns):
-                cell = line.get(column, screen.default_char)
+            for _, cell in self.VisibleCells(line):
                 attrs = cell[1:]
                 if attrs != last_attrs:
                     output.append(self.Style(cell))
                     last_attrs = attrs
-                output.append(' ' if column == last and wcswidth(cell.data) > 1 else cell.data)
+                output.append(cell.data)
         cursor_row = top + screen.cursor.y
         output.append('\x1b[0m\x1b[{};{}H'.format(cursor_row, min(screen.cursor.x, last) + 1))
         if screen.cursor.x >= screen.columns:
             line = screen.buffer[screen.cursor.y]
-            cell = line.get(last, screen.default_char)
-            text = cell.data if wcswidth(cell.data) == 1 else ' '
-            if not cell.data and last:
-                first = line.get(last - 1, screen.default_char)
-                if wcswidth(first.data) == 2:
-                    output.append('\x1b[{};{}H'.format(cursor_row, last))
-                    cell, text = first, first.data
-            output.append(self.Style(cell) + text)
+            column, cell = list(self.VisibleCells(line))[-1]
+            if column != last:
+                output.append('\x1b[{};{}H'.format(cursor_row, column + 1))
+            output.append(self.Style(cell) + cell.data)
         output.append(self.Style(screen.cursor.attrs))
         return ''.join(output)

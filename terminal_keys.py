@@ -64,36 +64,38 @@ class SourceKeys:
 
 
 class PaneKeys:
-    """Decode Vim window chords and SGR mouse reports across read boundaries."""
+    """Decode window chords and terminal reports across read boundaries."""
+    focus_reports = (b'\x1b[I', b'\x1b[O')
+
     def __init__(self):
         self.pending = b''
         self.started = 0
+        self.window_prefix = False
 
     def Flush(self):
         if self.pending.startswith(b'\x1b') and time.monotonic() - self.started >= 0.15:
-            result, self.pending = self.pending, b''
-            return result
+            return self.TakePending()
         return b''
+
+    def TakePending(self):
+        prefix = b'\x17' if self.window_prefix else b''
+        self.window_prefix = False
+        pending, self.pending = self.pending, b''
+        return prefix + pending
 
     def Feed(self, data, enabled, source_height):
         events = []
         for value in data:
             if not enabled:
-                events.append(('input', self.pending + bytes([value])))
-                self.pending = b''
+                events.append(('input', self.TakePending() + bytes([value])))
                 continue
-            if self.pending == b'\x17':
-                self.pending = b''
-                direction = chr(value)
-                if value in (8, 10, 11, 12):
-                    direction = chr(value + 96)
-                if direction in 'hjkl':
-                    events.append(('focus', direction))
-                else:
-                    events.append(('input', b'\x17' if value == 23 else b'\x17' + bytes([value])))
-                continue
+            if self.pending and value in (23, 27):
+                events.append(('input', self.TakePending()))
             if self.pending:
                 self.pending += bytes([value])
+                if self.pending in self.focus_reports:
+                    self.pending = b''
+                    continue
                 if b'\x1b[<'.startswith(self.pending):
                     continue
                 if self.pending.startswith(b'\x1b[<'):
@@ -102,21 +104,29 @@ class PaneKeys:
                         if match:
                             button, column, row = map(int, match.groups()[:3])
                             if button == 0 and match.group(4) == b'M':
+                                self.window_prefix = False
                                 events.append(('click', (column, row)))
                             if 1 <= row <= source_height and button & 64 and match.group(4) == b'M':
                                 if button & 3 in (0, 1):
                                     events.append(('scroll', ('down' if button & 1 else 'up', column, row)))
                         self.pending = b''
                     elif len(self.pending) > 64 or value not in b'0123456789;':
-                        events.append(('input', self.pending))
-                        self.pending = b''
+                        events.append(('input', self.TakePending()))
                     continue
-                events.append(('input', self.pending))
-                self.pending = b''
+                events.append(('input', self.TakePending()))
                 continue
-            if value in (23, 27):
-                self.pending = bytes([value])
+            if value == 27:
+                self.pending = b'\x1b'
                 self.started = time.monotonic()
+            elif self.window_prefix:
+                self.window_prefix = False
+                direction = chr(value + 96 if value in (8, 10, 11, 12) else value)
+                if direction in 'hjkl':
+                    events.append(('focus', direction))
+                else:
+                    events.append(('input', b'\x17' if value == 23 else b'\x17' + bytes([value])))
+            elif value == 23:
+                self.window_prefix = True
             else:
                 events.append(('input', bytes([value])))
         return events

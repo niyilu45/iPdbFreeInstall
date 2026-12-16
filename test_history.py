@@ -41,6 +41,28 @@ class HistoryTests(unittest.TestCase):
         terminal.resize(columns=5)
         stream.feed(history.Render(2))
         self.assertEqual(terminal.display[:3], ['stays', 'one  ', '     '])
+        history.Resize(6, 2)
+        self.assertEqual(history.Tail(), 'one')
+
+    def test_widen_does_not_restore_text_erased_after_narrowing(self):
+        history = OutputHistory(8, 2)
+        history.Feed(b'abcd1234')
+        history.Resize(4, 2)
+        history.Feed(b'\r\x1b[Knew')
+        history.Resize(8, 2)
+        self.assertEqual(history.Tail(), 'new')
+
+    def test_repaint_clears_each_half_of_an_overwritten_wide_character(self):
+        for update, expected in (('\rY   Z', 'Y   Z X '), ('\x1b[6GZ', 'one  ZX ')):
+            with self.subTest(update=update):
+                history = OutputHistory(8, 2)
+                history.Feed(('one \u754cX' + update).encode('utf-8'))
+                terminal = pyte.Screen(8, 3)
+                stream = pyte.Stream(terminal)
+                stream.feed('previous\r\n88888888\r\nuntouch!')
+                stream.feed(history.Render(2, rows={0}))
+                self.assertEqual(terminal.display, ['previous', expected, 'untouch!'])
+                self.assertEqual(history.Tail(), expected.rstrip())
 
     def test_exit_tail_keeps_error_without_terminal_controls(self):
         history = OutputHistory(80, 3)

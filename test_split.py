@@ -161,18 +161,30 @@ class SplitTests(unittest.TestCase):
 
     def test_keys(self):
         keys = KeyFilter()
-        self.assertEqual(keys.Feed(b'n\n\x18'), (b'n\n', 0, 0))
-        self.assertEqual(keys.Feed(b'a'), (b'', 1, 0))
-        self.assertEqual(keys.Feed(b'\x18\x01'), (b'', 1, 0))
-        self.assertEqual(keys.Feed(b'\x18z\x03'), (b'\x18z\x03', 0, 0))
-        self.assertEqual(keys.Feed(b'\x18s'), (b'', 0, 1))
-        self.assertEqual(keys.Feed(b'\x18\x13'), (b'', 0, 1))
-        self.assertEqual(keys.Feed(b'\x18S'), (b'', 0, 1))
-        self.assertEqual(keys.Feed(b'\x18A'), (b'', 1, 0))
-        self.assertEqual(keys.Feed(b'\x18o'), (b'', 0, 0))
-        self.assertEqual(keys.focus_toggles, 1)
-        keys.Feed(b'n\n')
-        self.assertEqual(keys.focus_toggles, 0)
+        self.assertEqual(keys.Feed(b'n\n\x18'), [('input', b'n\n')])
+        self.assertEqual(keys.Feed(b'a'), [('layout', b'')])
+        self.assertEqual(keys.Feed(b'\x18\x01'), [('layout', b'')])
+        self.assertEqual(keys.Feed(b'\x18z\x03'), [('input', b'\x18z\x03')])
+        for key in (b's', b'S', b'\x13'):
+            self.assertEqual(keys.Feed(b'\x18' + key), [('pudb', b'')])
+        self.assertEqual(keys.Feed(b'\x18A\x18oG\x18Op var'),
+                         [('layout', b''), ('focus', b''), ('input', b'G'),
+                          ('focus', b''), ('input', b'p var')])
+
+    def test_paste_preserves_shortcuts_and_fragmented_markers(self):
+        keys = KeyFilter()
+        self.assertEqual(keys.Feed(b'p \x1b[20'), [('input', b'p ')])
+        self.assertEqual(keys.Feed(b'0~x\x18a\x17j\x1b[20'),
+                         [('paste_start', b'\x1b[200~'), ('paste', b'x\x18a\x17j')])
+        keys.started -= 1
+        self.assertEqual(keys.Flush(), b'')
+        self.assertEqual(keys.Feed(b'1~\x18o!p'),
+                         [('paste', b'\x1b[201~'), ('focus', b''), ('input', b'!p')])
+        self.assertEqual(keys.Feed(b'\x1b[200~q\x1b[201~'),
+                         [('paste_start', b'\x1b[200~'), ('paste', b'q\x1b[201~')])
+        self.assertEqual(keys.Feed(b'\x1b'), [])
+        keys.started -= 1
+        self.assertEqual(keys.Flush(), b'\x1b')
 
     def test_source(self):
         rows = SourceRows({'line': 3, 'offset': 1, 'lines': ['a', 'b', 'c', 'd']}, 3, 40)
@@ -253,6 +265,8 @@ class SplitTests(unittest.TestCase):
         import select
         import struct
         import termios
+        import portable_ipdb
+        import pyte
         root = Path(__file__).resolve().parent
         with tempfile.TemporaryDirectory() as directory:
             script = Path(directory) / 'sample.py'
@@ -262,6 +276,8 @@ class SplitTests(unittest.TestCase):
             env = dict(os.environ, TERM='xterm', IPYTHONDIR=directory)
             process = subprocess.Popen([sys.executable, '-S', str(root / 'portable_ipdb.py'), str(script)], stdin=slave, stdout=slave, stderr=slave, env=env)
             output = bytearray()
+            terminal = pyte.Screen(100, 30)
+            stream = pyte.ByteStream(terminal)
 
             def ReadUntil(needle):
                 deadline = time.time() + 15
@@ -274,6 +290,7 @@ class SplitTests(unittest.TestCase):
                         except OSError:
                             break
                         output.extend(chunk)
+                        stream.feed(chunk)
                     if process.poll() is not None:
                         break
                 self.fail('Missing {!r}: {!r}'.format(needle, bytes(output[-4000:])))
@@ -308,6 +325,17 @@ class SplitTests(unittest.TestCase):
                 output.clear()
                 os.write(master, b'\x17k:vsplit\n:split\n:q\n\x17l:q\n/value\nmaggnN`a\x1b[<65;10;3M\x17jp valuX\x7fe\n')
                 ReadUntil(b'41')
+                ReadUntil(b'ipdb>')
+                output.clear()
+                os.write(master, b'\x18o\x1b[200~\x18a\x17jP\x1b[201~v42?\x1b\x18o!print("SWITCHED", value)\n')
+                ReadUntil(b'SWITCHED 41')
+                ReadUntil(b'ipdb>')
+                source_before = terminal.display[:15]
+                output.clear()
+                os.write(master, b'!print(chr(27) + "[1;1H" + "COMMAND ONLY")\n')
+                ReadUntil(b'\x1b[16;1H\x1b[0mCOMMAND ONLY')
+                self.assertEqual(terminal.display[:15], source_before)
+                ReadUntil(b'ipdb>')
                 output.clear()
                 os.write(master, b'p valuX\x08e\n')
                 ReadUntil(b'41')
