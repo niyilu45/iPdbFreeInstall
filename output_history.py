@@ -3,9 +3,18 @@ import pyte
 from wcwidth import wcswidth
 
 
+class CommandScreen(pyte.HistoryScreen):
+    def report_device_status(self, mode):
+        if mode == 6 and self.margins is None and pyte.modes.DECOM in self.mode:
+            # Origin mode without explicit margins starts at the top of the screen.
+            self.write_process_input('\x1b[{};{}R'.format(self.cursor.y + 1, min(self.cursor.x + 1, self.columns)))
+        else:
+            super().report_device_status(mode)
+
+
 class OutputHistory:
     def __init__(self, columns, rows, limit=10000):
-        self.screen = pyte.HistoryScreen(columns, rows, history=limit)
+        self.screen = CommandScreen(columns, rows, history=limit)
         self.stream = pyte.ByteStream(self.screen)
 
     def Feed(self, data):

@@ -346,6 +346,12 @@ def Run(arguments, start_split=True):
         while data:
             data = data[os.write(master, data):]
 
+    def ReplyToTerminal(data):
+        if source_height:
+            SendInput(data.encode('ascii'))
+
+    output_history.screen.write_process_input = ReplyToTerminal
+
     def WriteCommandOutput(data):
         nonlocal terminal_modes
         screen = output_history.screen
@@ -464,10 +470,9 @@ def Run(arguments, start_split=True):
                 typed, actions = navigation.Feed(value, True)
                 for action in actions:
                     browser.Move(snapshot, action, height, width)
-                # Source keys never edit the command line. Ctrl-C can still
-                # interrupt a running program while browsing its source.
-                if b'\x03' in typed:
-                    forwarded.extend(b'\x03')
+                # Keep the shared completion, history, and interrupt keys.
+                # Other source keystrokes must not reach the command line.
+                forwarded.extend(key for key in typed if key in b'\x03\t\x0e\x10')
                 redraw = True
             else:
                 typed, _ = navigation.Feed(value, False)

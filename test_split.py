@@ -339,6 +339,27 @@ class SplitTests(unittest.TestCase):
                 self.assertTrue(terminal.display[15].startswith('COMMAND ONLY'))
                 ReadUntil(b'ipdb>')
                 output.clear()
+                os.write(master, b'p val')
+                ReadUntil(b'p val')
+                output.clear()
+                os.write(master, b'\x17k\t\x17j+1005\n')
+                ReadUntil(b'1046')
+                ReadUntil(b'ipdb>')
+                query = r'''import os, select, termios, tty
+saved = termios.tcgetattr(0)
+try:
+    tty.setraw(0)
+    os.write(1, b'\x1b[3;7H\x1b[6n')
+    reply = os.read(0, 64) if select.select([0], [], [], 2)[0] else b''
+finally:
+    termios.tcsetattr(0, termios.TCSANOW, saved)
+print("CURSOR_RESPONSE", repr(reply))
+'''
+                output.clear()
+                os.write(master, ('!exec({!r})\n'.format(query)).encode('ascii'))
+                ReadUntil(br"CURSOR_RESPONSE b'\x1b[3;7R'")
+                ReadUntil(b'ipdb>')
+                output.clear()
                 os.write(master, b'p valuX\x08e\n')
                 ReadUntil(b'41')
                 output.clear()

@@ -795,6 +795,156 @@ function! s:RunConEmuCommand(path_names, arguments) abort
   call system(join(command + a:arguments, ' '))
 endfunction
 
+function! s:ReadTmuxTypeahead() abort
+  " Newer Vim's getchar() reduces a recognized bracketed paste to one key.
+  " Read both protocol delimiters verbatim during the pane handoff.
+  let paste_options = {}
+  for name in ['t_PS', 't_PE']
+    if exists('&' . name) && !empty(eval('&' . name))
+      let paste_options[name] = eval('&' . name)
+      execute 'noautocmd let &' . name . " = ''"
+    endif
+  endfor
+  let input = []
+  let pasting = 0
+  try
+    while 1
+      let pending = getchar(1)
+      if pending is 0 || (pending is 23 && !pasting)
+        break
+      endif
+      let character = getchar(0)
+      if character isnot 0
+        call add(input, character)
+        if character is 126
+          if input[-6 : ] ==# s:paste_start
+            let pasting = 1
+          elseif input[-6 : ] ==# s:paste_end
+            let pasting = 0
+          endif
+        endif
+      endif
+    endwhile
+  finally
+    for [name, value] in items(paste_options)
+      execute 'noautocmd let &' . name . ' = value'
+    endfor
+  endtry
+  return input
+endfunction
+
+function! s:SendTmuxKeys(tmux, target, keys) abort
+  if !empty(a:keys)
+    silent call system(a:tmux . ' send-keys -t ' . a:target . ' -- ' . join(a:keys, ' '))
+  endif
+endfunction
+
+" CSI 200~ and CSI 201~, as byte lists for Vim versions before str2list().
+let s:paste_start = [27, 91, 50, 48, 48, 126]
+let s:paste_end = [27, 91, 50, 48, 49, 126]
+function! s:ForwardTmuxInput(tmux, target) abort
+  let input = s:ReadTmuxTypeahead()
+  let target = shellescape(a:target)
+  let keys = []
+  let special = {"\<BS>": 'BSpace', "\<Del>": 'DC', "\<Left>": 'Left',
+        \ "\<Right>": 'Right', "\<Up>": 'Up', "\<Down>": 'Down', "\<Home>": 'Home',
+        \ "\<End>": 'End', "\<PageUp>": 'PPage', "\<PageDown>": 'NPage', "\<S-Tab>": 'BTab'}
+  let position = 0
+  while position < len(input)
+    let character = input[position]
+    let position += 1
+    if character is 27 && get(input, position) is 91
+      " Vim may not decode terminfo focus events. Never relay the raw report.
+      if index([char2nr('I'), char2nr('O')], get(input, position + 1)) >= 0
+        let position += 2
+        continue
+      endif
+      if input[position - 1 : position + 4] ==# s:paste_start
+        let start = position + 5
+        let end = start
+        while end < len(input) && type(input[end]) == type(0)
+          if input[end : end + 5] ==# s:paste_end
+            break
+          endif
+          let end += 1
+        endwhile
+        if input[end : end + 5] ==# s:paste_end
+          call s:SendTmuxKeys(a:tmux, target, keys)
+          let keys = []
+          let paste = join(map(input[start : end - 1], 'nr2char(v:val)'), '')
+          if !empty(paste)
+            " tmux adds paste delimiters only if the receiving pane wants them.
+            silent call system(a:tmux . ' load-buffer -b ipdb-vim-handoff - \; paste-buffer -dpr -b ipdb-vim-handoff -t ' . target, paste)
+          endif
+          let position = end + 6
+          continue
+        endif
+      endif
+    endif
+    if type(character) == type('')
+      if has_key(special, character)
+        call add(keys, special[character])
+      endif
+    elseif character == 10 || character == 13
+      call add(keys, 'Enter')
+    elseif character == 8 || character == 127
+      call add(keys, 'BSpace')
+    elseif character == 27
+      call add(keys, 'Escape')
+    elseif character < 32
+      call add(keys, 'C-' . nr2char(character + 64))
+    elseif character == 59
+      " A literal semicolon must survive tmux's command parser.
+      call add(keys, shellescape('\;'))
+    else
+      call add(keys, shellescape(nr2char(character)))
+    endif
+  endwhile
+  call s:SendTmuxKeys(a:tmux, target, keys)
+endfunction
+
+function! s:FocusConEmuDebugger() abort
+  let worker = job_start([$IPDB_CONEMU_PYTHON, $IPDB_CONEMU_LAUNCHER, '--focus-debugger'],
+        \ {'out_mode': 'nl', 'err_io': 'out'})
+  if job_status(worker) ==# 'fail'
+    echom '[ipdb] Could not start the ConEmu focus helper'
+    return
+  endif
+  let channel = job_getchannel(worker)
+  let reply = ch_read(channel, {'timeout': 3000})
+  if reply !=# 'ready'
+    call job_stop(worker)
+    echom empty(reply) ? '[ipdb] Waiting for the debugger pane timed out' : reply
+    return
+  endif
+
+  " The next keys may already have entered Vim before the pane changed.
+  " Send them to the debugger while still inside the navigation mapping.
+  let pending = []
+  let special = {"\<BS>": 8, "\<Del>": 'Delete', "\<Left>": 'Left', "\<Right>": 'Right',
+        \ "\<Up>": 'Up', "\<Down>": 'Down', "\<Home>": 'Home', "\<End>": 'End',
+        \ "\<PageUp>": 'PageUp', "\<PageDown>": 'PageDown', "\<S-Tab>": 'BackTab'}
+  while 1
+    let key = getchar(0)
+    if key is 0
+      break
+    endif
+    if type(key) == type(0)
+      call add(pending, key)
+    elseif has_key(special, key)
+      call add(pending, special[key])
+    endif
+  endwhile
+  if !empty(pending)
+    call ch_sendraw(channel, json_encode(pending) . "\n")
+    let reply = ch_read(channel, {'timeout': 3000})
+    if reply !=# 'forwarded'
+      echom empty(reply) ? '[ipdb] Sending queued keys to the debugger timed out' : reply
+    endif
+  endif
+  call ch_close_in(channel)
+endfunction
+
 function! IpdbWindowMove(direction) abort
   if s:tmux_view || s:windows_console_view
     call s:TrackSourceHeights()
@@ -820,40 +970,12 @@ function! IpdbWindowMove(direction) abort
         let s:client_refresh_timer = -1
       endif
       " Preserve command text already delivered to Vim during the pane switch.
-      let keys = []
-      let special = {"\<BS>": 'BSpace', "\<Del>": 'DC', "\<Left>": 'Left',
-            \ "\<Right>": 'Right', "\<Up>": 'Up', "\<Down>": 'Down', "\<Home>": 'Home',
-            \ "\<End>": 'End', "\<PageUp>": 'PPage', "\<PageDown>": 'NPage', "\<S-Tab>": 'BTab'}
-      while 1
-        let pending = getchar(1)
-        if pending is 0 || pending is 23
-          break
-        endif
-        let character = getchar(0)
-        if type(character) == type('')
-          if has_key(special, character)
-            call add(keys, special[character])
-          endif
-        elseif character == 10 || character == 13
-          call add(keys, 'Enter')
-        elseif character == 8 || character == 127
-          call add(keys, 'BSpace')
-        elseif character == 27
-          call add(keys, 'Escape')
-        elseif character < 32
-          call add(keys, 'C-' . nr2char(character + 96))
-        elseif character == 59
-          " A literal semicolon must survive tmux's command parser.
-          call add(keys, shellescape('\;'))
-        else
-          call add(keys, shellescape(nr2char(character)))
-        endif
-      endwhile
-      if !empty(keys)
-        silent call system(tmux . ' send-keys -t ' . shellescape(target) . ' -- ' . join(keys, ' '))
-      endif
+      call s:ForwardTmuxInput(tmux, target)
       return
     endif
+  elseif s:conemu_keys && a:direction ==# 'j' && exists('*job_start')
+        \ && !empty($IPDB_CONEMU_PYTHON) && !empty($IPDB_CONEMU_LAUNCHER)
+    call s:FocusConEmuDebugger()
   elseif s:conemu_keys
     let offset = {'h': [-1, 0], 'j': [0, 1], 'k': [0, -1], 'l': [1, 0]}[a:direction]
     call s:RunConEmuCommand(['IPDB_CONEMU_HELPER'], ['-GuiMacro:' . $ConEmuServerPID, 'Split', '2'] + offset)

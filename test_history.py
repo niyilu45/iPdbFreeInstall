@@ -83,6 +83,13 @@ class HistoryTests(unittest.TestCase):
         history.Resize(20, 6)
         self.assertIn('line9', '\n'.join(history.screen.display))
 
+    def test_cursor_report_in_origin_mode_with_or_without_explicit_margins(self):
+        history = OutputHistory(10, 4)
+        replies = []
+        history.screen.write_process_input = replies.append
+        history.Feed(b'\x1b[?6h\x1b[3;7H\x1b[6n\x1b[2;4r\x1b[2;6H\x1b[6n')
+        self.assertEqual(replies, ['\x1b[3;7R', '\x1b[2;6R'])
+
 
 if __name__ == '__main__':
     unittest.main()

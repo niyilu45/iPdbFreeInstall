@@ -255,6 +255,47 @@ def AttachConEmuConsole(server):
         raise ctypes.WinError(ctypes.get_last_error())
 
 
+def ConEmuPaneServer(role):
+    config = json.loads(Path(os.environ['IPDB_CONEMU_CONFIG']).read_text())
+    pane = json.loads(Path(config[role + '_pane']).read_text(encoding='ascii'))
+    server = int(pane['server'])
+    if server <= 0:
+        raise RuntimeError('ConEmu did not identify the {} console'.format(role))
+    return server
+
+
+def FocusConEmuPane(role):
+    server = ConEmuPaneServer(role)
+    ConEmuMacro('Tab(7,-2)', server)
+    if ConEmuMacro('IsConsoleActive', server) != b'Yes':
+        pane = 'debugger' if role == 'debug' else 'Vim'
+        raise RuntimeError('ConEmu did not focus the {} console'.format(pane))
+    return server
+
+
+def FocusConEmuDebugger():
+    from conemu_keys import WriteConsoleKeys
+
+    server = FocusConEmuPane('debug')
+    AttachConEmuConsole(server)
+    # Vim waits in its mapping while focus changes. Once it stops receiving
+    # keys it can send the typeahead already delivered to its old console.
+    print('ready', flush=True)
+    line = sys.stdin.readline()
+    if line:
+        WriteConsoleKeys(json.loads(line))
+        print('forwarded', flush=True)
+
+
+def SendConEmuSourceKeys(keys):
+    # The debugger has to stay attached to its own console.
+    result = subprocess.run([sys.executable, str(Path(__file__).resolve()), '--forward-source'],
+                            input=json.dumps(keys), universal_newlines=True, timeout=5,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if result.returncode:
+        raise RuntimeError(result.stdout.strip() or 'Could not send queued keys to Vim')
+
+
 def ConsoleRows():
     import ctypes
     from ctypes import wintypes
@@ -394,9 +435,40 @@ def InstallConEmuKeys():
     from ipdb import __main__ as ipdb_main
     from prompt_toolkit.filters import Condition
     from prompt_toolkit.key_binding import KeyBindings, merge_key_bindings
+    from prompt_toolkit.keys import Keys
 
     original_init = TerminalPdb.pt_init
     original_class = ipdb_main._get_debugger_cls
+    special = {Keys.Left: 'Left', Keys.Right: 'Right', Keys.Up: 'Up', Keys.Down: 'Down',
+               Keys.Delete: 'Delete', Keys.Home: 'Home', Keys.End: 'End',
+               Keys.PageUp: 'PageUp', Keys.PageDown: 'PageDown', Keys.BackTab: 'BackTab'}
+
+    def ConsoleKeys(press):
+        if press.key in special:
+            return [special[press.key]]
+        if not isinstance(press.key, Keys) or press.key == Keys.BracketedPaste:
+            return list(map(ord, press.data))
+        if len(press.data) == 1 and (ord(press.data) < 32 or press.data == '\x7f'):
+            return [ord(press.data)]
+        return []
+
+    def FocusSource(event):
+        FocusConEmuPane('source')
+        processor = event.key_processor
+        queued = []
+        keys = []
+        # Prompt-toolkit can read a whole burst before recognizing Ctrl-W k.
+        # Pick up any further keys that reached this console during the move.
+        processor.feed_multiple(event.app.input.read_keys() + event.app.input.flush_keys())
+        for press in processor.input_queue:
+            values = ConsoleKeys(press)
+            if values:
+                keys.extend(values)
+                queued.append(press)
+        for press in queued:
+            processor.input_queue.remove(press)
+        if keys:
+            SendConEmuSourceKeys(keys)
 
     def Bindings(session):
         bindings = KeyBindings()
@@ -425,7 +497,7 @@ def InstallConEmuKeys():
         def RunAction(event, action, *args):
             try:
                 action(*args)
-            except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as error:
+            except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as error:
                 event.app.output.write('\r\n[ipdb] {}'.format(error))
                 return False
             return True
@@ -442,7 +514,11 @@ def InstallConEmuKeys():
                       'k': (0, -1, 'up'), 'l': (1, 0, 'right')}
         for key, (dx, dy, arrow) in directions.items():
             def Move(event, x=dx, y=dy):
-                if RunAction(event, ConEmuMacro, 'Split(2,{},{})'.format(x, y)):
+                if x == 0 and y == -1 and os.environ.get('IPDB_CONEMU_CONFIG'):
+                    moved = RunAction(event, FocusSource, event)
+                else:
+                    moved = RunAction(event, ConEmuMacro, 'Split(2,{},{})'.format(x, y))
+                if moved:
                     # The chord is handled and the prompt contents are unchanged.
                     return NotImplemented
             for suffix in (key, 'c-' + key, arrow):
@@ -564,6 +640,18 @@ def Run(arguments):
 if __name__ == '__main__':
     if len(sys.argv) == 3 and sys.argv[1] in ('--vim', '--debug'):
         sys.exit(Worker(sys.argv[1], sys.argv[2]))
+    if sys.argv[1:] in (['--focus-debugger'], ['--forward-source']):
+        try:
+            if sys.argv[1] == '--focus-debugger':
+                FocusConEmuDebugger()
+            else:
+                from conemu_keys import WriteConsoleKeys
+                AttachConEmuConsole(ConEmuPaneServer('source'))
+                WriteConsoleKeys(json.load(sys.stdin))
+        except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as error:
+            print('[ipdb] {}'.format(error), file=sys.stderr, flush=True)
+            sys.exit(1)
+        sys.exit(0)
     if len(sys.argv) == 4 and sys.argv[1] == '--resize' and sys.argv[2] in ('+', '-', '='):
         AttachConEmuConsole(int(os.environ['ConEmuServerPID']))
         ResizeConEmu(sys.argv[2], int(sys.argv[3]))

@@ -23,7 +23,7 @@ def CommandOutput(output, first_row=None):
 
 
 def HasPrompt(output):
-    return re.search(br'(?:^|[\r\n])ipdb> *(?=[\r\n\x1b]|$)', output)
+    return re.search(br'(?:^|[\r\n])(?:\^C)?ipdb> *(?=[\r\n\x1b]|$)', output)
 
 
 class KeyPreservationTests(unittest.TestCase):

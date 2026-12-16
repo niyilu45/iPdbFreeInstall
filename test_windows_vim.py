@@ -1,8 +1,10 @@
 """Windows launcher argument routing and lifecycle regression tests."""
 import errno
+import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -12,6 +14,81 @@ import windows_vim
 
 
 class WindowsVimTests(unittest.TestCase):
+    def test_conemu_source_handoff_targets_only_the_session_debugger(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / 'config.json'
+            pane = root / 'debug_pane'
+            config.write_text(json.dumps({'debug_pane': str(pane)}))
+            pane.write_text(json.dumps({'server': '41'}))
+            keys = [112, 32, 20320, 'Left', 13]
+            input_stream = io.StringIO(json.dumps(keys) + '\n')
+            output = io.StringIO()
+            with mock.patch.dict(os.environ, {'IPDB_CONEMU_CONFIG': str(config)}), \
+                    mock.patch('windows_vim.ConEmuMacro', side_effect=[b'OK', b'Yes', b'OK', b'No']) as macro, \
+                    mock.patch('windows_vim.AttachConEmuConsole') as attach, \
+                    mock.patch('conemu_keys.WriteConsoleKeys') as write, \
+                    mock.patch('sys.stdin', input_stream), mock.patch('sys.stdout', output):
+                windows_vim.FocusConEmuDebugger()
+                with self.assertRaisesRegex(RuntimeError, 'did not focus the debugger'):
+                    windows_vim.FocusConEmuDebugger()
+            self.assertEqual(macro.call_args_list, [mock.call('Tab(7,-2)', 41),
+                                                   mock.call('IsConsoleActive', 41)] * 2)
+            attach.assert_called_once_with(41)
+            write.assert_called_once_with(keys)
+            self.assertEqual(output.getvalue(), 'ready\nforwarded\n')
+
+    @unittest.skipUnless(shutil.which('vim'), 'System Vim required')
+    def test_vim_sends_typeahead_only_after_leaving_the_last_source_window(self):
+        vim = shutil.which('vim')
+        if b'+job' not in subprocess.check_output([vim, '--version']):
+            self.skipTest('Vim channel jobs required')
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            helper = root / 'focus helper.py'
+            helper.write_text('''
+import os
+from pathlib import Path
+import sys
+
+assert sys.argv[1:] == ['--focus-debugger']
+print('ready', flush=True)
+Path(os.environ['IPDB_TEST_ROOT'], 'keys').write_text(sys.stdin.readline(), encoding='utf8')
+print('forwarded', flush=True)
+''', encoding='ascii')
+            driver = root / 'driver.vim'
+            driver.write_text(r'''
+execute 'source ' . fnameescape($IPDB_BRIDGE)
+set nosplitbelow
+call setline(1, 'SOURCE')
+split
+let upper = win_getid()
+call feedkeys("\<C-w>j", 'xt')
+call assert_notequal(upper, win_getid())
+call assert_false(filereadable($IPDB_TEST_ROOT . '/keys'))
+only
+let previous_change = b:changedtick
+call feedkeys("p 4\<BS>42\<Left>\<Right>\<CR>", 't')
+call IpdbWindowMove('j')
+call assert_equal('SOURCE', getline(1))
+call assert_equal(previous_change, b:changedtick)
+call writefile(v:errors, $IPDB_TEST_ROOT . '/errors')
+qa!
+''', encoding='ascii')
+            env = dict(os.environ, HOME=directory, USERPROFILE=directory, IPDB_TMUX_SOCKET='',
+                       IPDB_TEST_ROOT=root.as_posix(), ConEmuServerPID='40',
+                       IPDB_CONEMU_HELPER=helper.as_posix(), IPDB_CONEMU_PYTHON=sys.executable,
+                       IPDB_CONEMU_LAUNCHER=helper.as_posix(), IPDB_VIM_CLOSE='',
+                       IPDB_VIM_READY=(root / 'ready').as_posix(), IPDB_VIM_STATE=(root / 'state').as_posix(),
+                       IPDB_BRIDGE=Path(__file__).with_name('source_vim.vim').resolve().as_posix())
+            result = subprocess.run([vim, '-N', '-u', 'NONE', '-i', 'NONE', '-n', '-es', '-S', driver.as_posix()],
+                                    env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, timeout=15)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((root / 'errors').read_text(), '')
+            self.assertEqual(json.loads((root / 'keys').read_text()),
+                             [112, 32, 52, 8, 52, 50, 'Left', 'Right', 13])
+
     def test_terminal_command_uses_config_not_debuggee_shell_text(self):
         command = windows_vim.TerminalCommand('wt.exe', 'ipdb-test', 'C:/space dir/config.json')
         self.assertIn('split-pane', command)
@@ -286,6 +363,18 @@ class WindowsVimTests(unittest.TestCase):
                 processor.process_keys()
                 self.assertEqual(prompt.default_buffer.text, 'x')
                 invalidate.assert_called()
+
+                with mock.patch.dict(os.environ, {'IPDB_CONEMU_CONFIG': 'session.json'}), \
+                        mock.patch('windows_vim.FocusConEmuPane') as focus, \
+                        mock.patch('windows_vim.SendConEmuSourceKeys') as forward:
+                    invalidate.reset_mock()
+                    processor.feed_multiple([KeyPress(Keys.ControlW), KeyPress('k'), KeyPress(':'),
+                                             KeyPress('w'), KeyPress(Keys.Left), KeyPress(Keys.ControlM, '\r')])
+                    processor.process_keys()
+                    focus.assert_called_once_with('source')
+                    forward.assert_called_once_with([58, 119, 'Left', 13])
+                    self.assertEqual(prompt.default_buffer.text, 'x')
+                    invalidate.assert_not_called()
 
         asyncio.run(CheckInput())
 

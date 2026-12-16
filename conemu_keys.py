@@ -77,6 +77,59 @@ def WinApi(dll, name, result, *arguments):
     return function
 
 
+def WriteConsoleKeys(keys):
+    """Deliver keys already read by Vim to the attached debugger console."""
+    class Key(ctypes.Structure):
+        _fields_ = [('down', wintypes.BOOL), ('repeat', wintypes.WORD),
+                    ('virtual', wintypes.WORD), ('scan', wintypes.WORD),
+                    ('character', wintypes.WCHAR), ('state', wintypes.DWORD)]
+
+    class Input(ctypes.Structure):
+        _fields_ = [('kind', wintypes.WORD), ('key', Key)]
+
+    special = {'PageUp': 0x21, 'PageDown': 0x22, 'End': 0x23, 'Home': 0x24,
+               'Left': 0x25, 'Up': 0x26, 'Right': 0x27, 'Down': 0x28, 'Delete': 0x2e}
+    controls = {8: 0x08, 9: 0x09, 10: 0x0d, 13: 0x0d, 27: 0x1b, 127: 0x08}
+    records = []
+    for key in keys:
+        if key in special:
+            records.append(Key(True, 1, special[key], 0, '\0', 0x0100))
+        elif key == 'BackTab':
+            records.append(Key(True, 1, 0x09, 0, '\t', 0x0010))
+        elif key == 0:
+            records.append(Key(True, 1, 0x20, 0, '\0', 0x0008))
+        elif key in controls:
+            virtual = controls[key]
+            records.append(Key(True, 1, virtual, 0, chr(virtual), 0))
+        elif isinstance(key, int) and 0 < key < 27:
+            records.append(Key(True, 1, key + 64, 0, chr(key), 0x0008))
+        elif isinstance(key, int) and 32 <= key <= 0x10ffff:
+            encoded = chr(key).encode('utf-16-le', errors='surrogatepass')
+            for offset in range(0, len(encoded), 2):
+                character = chr(int.from_bytes(encoded[offset:offset + 2], 'little'))
+                records.append(Key(True, 1, 0xe7, 0, character, 0))  # VK_PACKET
+    if not records:
+        return
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    open_console = WinApi(kernel, 'CreateFileW', wintypes.HANDLE, wintypes.LPCWSTR,
+                          wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD,
+                          wintypes.DWORD, wintypes.HANDLE)
+    handle = open_console('CONIN$', 0x40000000, 3, None, 3, 0, None)
+    if handle == wintypes.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        write = WinApi(kernel, 'WriteConsoleInputW', wintypes.BOOL, wintypes.HANDLE,
+                       ctypes.POINTER(Input), wintypes.DWORD, ctypes.POINTER(wintypes.DWORD))
+        events = (Input * len(records))(*(Input(1, key) for key in records))
+        written = wintypes.DWORD()
+        if not write(handle, events, len(events), ctypes.byref(written)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        if written.value != len(events):
+            raise RuntimeError('ConEmu only accepted part of the queued keyboard input')
+    finally:
+        WinApi(kernel, 'CloseHandle', wintypes.BOOL, wintypes.HANDLE)(handle)
+
+
 def ConsoleWindow(kernel):
     # ConEmuHk redirects GetConsoleWindow to its canvas. Its loaded DLL
     # exports the actual console handle used by OnActiveConWndStore.
