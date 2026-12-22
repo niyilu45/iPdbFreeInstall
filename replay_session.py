@@ -1,4 +1,4 @@
-"""Supervise native Windows checkpoint replay without transferring console input early."""
+"""Supervise checkpoint replay without transferring console input early."""
 import json
 import os
 from pathlib import Path
@@ -16,9 +16,32 @@ READY_TIMEOUT = 15
 POLL_INTERVAL = 0.025
 
 
+def ReplayNotice(root, emit, mixed=False):
+    try:
+        (root / 'replay-notice').touch(exist_ok=False)
+    except FileExistsError:
+        return
+    message = 'Restoring a replay checkpoint reruns the script from the start in a separate process.'
+    if mixed:
+        message += (' Restoring a native replay checkpoint reruns only the current native call.'
+                    ' External side effects can repeat.')
+    emit(message)
+
+
+def SessionFile(operation, *args, **kwargs):
+    # A Windows sharing violation can briefly outlive an atomic rename.
+    # Only retry the private session file operation, never a program action.
+    if sys.platform == 'win32':
+        for delay in (0.01, 0.02, 0.04, 0.08, 0.16, 0.32):
+            try:
+                return operation(*args, **kwargs)
+            except PermissionError:
+                time.sleep(delay)
+    return operation(*args, **kwargs)
+
+
 def ReadJson(path):
-    with Path(path).open(encoding='utf-8') as stream:
-        return json.load(stream)
+    return json.loads(SessionFile(Path(path).read_text, encoding='utf-8'))
 
 
 def WriteJson(path, value):
@@ -27,10 +50,10 @@ def WriteJson(path, value):
     try:
         with temporary.open('x', encoding='utf-8') as stream:
             json.dump(value, stream, ensure_ascii=False)
-        temporary.replace(path)
+        SessionFile(temporary.replace, path)
     finally:
         try:
-            temporary.unlink()
+            SessionFile(temporary.unlink)
         except FileNotFoundError:
             pass
 
@@ -41,11 +64,24 @@ def StartWorker(launcher, arguments, root, token, number=None):
     environment.pop('IPDB_REPLAY_TARGET', None)
     if number is not None:
         environment['IPDB_REPLAY_TARGET'] = str(number)
-    return subprocess.Popen([sys.executable, str(launcher), '--plain'] + list(arguments), env=environment)
+    flags = ['-B'] + (['-S'] if sys.flags.no_site else [])
+    process = subprocess.Popen([sys.executable] + flags + [str(launcher), '--plain'] + list(arguments),
+                               env=environment)
+    if arguments[:1] == ['--native']:
+        process.native_stop = root / ('stop-' + token)
+    return process
 
 
 def StopWorker(process):
     if process is not None and process.poll() is None:
+        if hasattr(process, 'native_stop'):
+            # Let the controller close its GDB and Python worker together.
+            process.native_stop.touch()
+            try:
+                process.wait(timeout=6)
+                return
+            except subprocess.TimeoutExpired:
+                pass
         process.kill()
         process.wait()
 
@@ -114,7 +150,7 @@ def SuperviseReplay(launcher, arguments):
                         if candidate.poll() is not None:
                             print('[ipdb] Checkpoint replay exited before taking over the terminal.', file=sys.stderr)
                             return 1
-                        (root / ('activate-' + candidate_token)).touch(exist_ok=False)
+                        SessionFile((root / ('activate-' + candidate_token)).touch, exist_ok=False)
                         active, candidate = candidate, None
                         active_token, candidate_token = candidate_token, None
                     elif candidate is None:
@@ -128,7 +164,7 @@ def SuperviseReplay(launcher, arguments):
                                 candidate, candidate_token, failure = PrepareCandidate(
                                     launcher, arguments, root, active, request, used_tokens)
                             try:
-                                request_path.unlink()
+                                SessionFile(request_path.unlink)
                             except FileNotFoundError:
                                 pass
                             if active.poll() is not None:

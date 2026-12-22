@@ -1,6 +1,22 @@
 name: Linux split view
 on: [push, workflow_dispatch]
 jobs:
+  native:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: sudo apt-get update && sudo apt-get install -y gcc g++ gdb
+      - name: Step through C, C++ and a subprocess from the offline bundle
+        run: |
+          bundle=ipdb-linux-py312
+          unzip -q "dist/$bundle.zip" -d /tmp/native-test
+          cp test_native_*.py "/tmp/native-test/$bundle/"
+          cd "/tmp/native-test/$bundle"
+          IPDB_TEST_NATIVE_SNAPSHOTS=1 python -B -S -m unittest discover -p 'test_native_*.py' -v
+
   installer:
     runs-on: ubuntu-latest
     steps:

@@ -132,15 +132,7 @@ class PaneKeys:
         return events
 
 
-def ConfigureInput():
-    import sys
-    import termios
-    saved = termios.tcgetattr(sys.stdin.fileno())
-    attributes = list(saved)
-    attributes[6] = list(saved[6])
-    attributes[6][termios.VERASE] = b'\x7f'
-    attributes[3] |= termios.ECHOE
-    termios.tcsetattr(sys.stdin.fileno(), termios.TCSANOW, attributes)
+def ConfigureReadline():
     try:
         import readline
         if (getattr(readline, 'backend', None) == 'editline' or
@@ -160,6 +152,18 @@ def ConfigureInput():
             readline.parse_and_bind('"\\e[O": ""')
     except ImportError:
         pass
+
+
+def ConfigureInput():
+    import sys
+    import termios
+    saved = termios.tcgetattr(sys.stdin.fileno())
+    attributes = list(saved)
+    attributes[6] = list(saved[6])
+    attributes[6][termios.VERASE] = b'\x7f'
+    attributes[3] |= termios.ECHOE
+    termios.tcsetattr(sys.stdin.fileno(), termios.TCSANOW, attributes)
+    ConfigureReadline()
     # This module can have been imported before the child environment changed.
     import IPython.terminal.debugger
     IPython.terminal.debugger._use_simple_prompt = True

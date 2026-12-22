@@ -99,6 +99,25 @@ class RunningPaneChordTests(unittest.TestCase):
 
 
 class ActivePaneTests(unittest.TestCase):
+    def test_pane_focus_distinguishes_the_two_draw_handles_from_another_tab(self):
+        from conemu_keys import PaneFocus
+
+        user = mock.Mock()
+        data = {(11, -21): 100, (12, 0): 100, (13, 0): 200}
+        for getter in (user.GetWindowLongPtrW, user.GetWindowLongW):
+            getter.side_effect = lambda hwnd, offset: data.get((hwnd, offset))
+        with mock.patch('conemu_keys.sys.platform', 'win32'), \
+                mock.patch('conemu_keys.ctypes.WinDLL', create=True, return_value=user):
+            self.assertEqual(PaneFocus(11, 12, 13), 'origin')
+            data[11, -21] = 200
+            self.assertEqual(PaneFocus(11, 12, 13), 'target')
+            data[11, -21] = 300
+            self.assertEqual(PaneFocus(11, 12, 13), 'away')
+            data[11, -21] = None
+            self.assertIsNone(PaneFocus(11, 12, 13))
+            user.IsWindowVisible.side_effect = lambda hwnd: hwnd != 12
+            self.assertEqual(PaneFocus(11, 12, 13), 'away')
+
     def test_console_fallback_resolves_real_handle_from_the_loaded_hook(self):
         from conemu_keys import ConsoleWindow
 
@@ -203,7 +222,7 @@ class PromptTrackingTests(unittest.TestCase):
                 self.assertFalse(feed(0xa2, False))
                 Key(ord('K'), False)
 
-        move.assert_called_once_with('Split(2,0,-1)')
+        move.assert_called_once_with(0, -1)
         resize.assert_called_once_with('+', 5)
         self.assertNotIn(conemu_keys.PROMPT_EVENT, environment)
 

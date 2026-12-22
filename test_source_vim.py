@@ -432,6 +432,62 @@ qa!
             self.assertEqual(errors, '', errors)
 
     @unittest.skipUnless(shutil.which('vim'), 'System Vim required')
+    def test_real_vim_follows_python_c_cpp_and_back_only_in_main_split(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            (root / 'demo.py').write_text('import ctypes\nresult = lib.FilterSample(20)\nprint(result)\n')
+            (root / 'filter.c').write_text('int FilterSample(int sample) {\n    int shifted = sample + 1;\n'
+                                           '    return ScaleInCpp(shifted);\n}\n')
+            (root / 'scale.cpp').write_text('namespace demo {\nint ScaleInCpp(int x) {\n'
+                                            '    int scaled = x * 2;\n    return scaled;\n}\n}\n')
+            stops = [('demo.py', 2, 'python'), ('filter.c', 3, 'c'),
+                     ('scale.cpp', 4, 'cpp'), ('demo.py', 3, 'python')]
+            for index, (name, line, _) in enumerate(stops):
+                Publish(root / ('stop' + str(index)), str(root / name), line)
+            script = root / 'follow.vim'
+            script.write_text('''execute 'source ' . fnameescape($IPDB_BRIDGE)
+call timer_stop(g:ipdb_source_timer)
+let main = win_getid()
+rightbelow vnew
+let other = win_getid()
+let notes = bufnr('%')
+call setline(1, ['Notes', 'Unsaved edit'])
+call cursor(2, 3)
+let snapshots = []
+for i in range(4)
+  call writefile(readfile($IPDB_TEST_ROOT . '/stop' . i), $IPDB_VIM_STATE)
+  call IpdbSourcePoll(0)
+  call assert_equal('', get(g:, 'ipdb_source_error', ''))
+  call assert_equal(other, win_getid())
+  call assert_equal(notes, bufnr('%'))
+  call assert_equal([2, 3], getpos('.')[1:2])
+  call assert_equal('Unsaved edit', getline('.'))
+  call assert_true(&modified)
+  call win_gotoid(main)
+  call assert_equal(bufnr('%'), g:ipdb_execution_buffer)
+  call assert_equal(line('.'), g:ipdb_execution_line)
+  call assert_notequal('', synIDattr(synID(1, 1, 1), 'name'), expand('%:t'))
+  call add(snapshots, [expand('%:t'), line('.'), &l:filetype, &l:syntax])
+  call win_gotoid(other)
+endfor
+call writefile([json_encode(snapshots)], $IPDB_TEST_ROOT . '/snapshots')
+call writefile(v:errors, $IPDB_TEST_ROOT . '/errors')
+qa!
+''')
+            env = dict(os.environ, HOME=directory, IPDB_TMUX_SOCKET='', IPDB_VIM_CLOSE='',
+                       IPDB_TEST_ROOT=root.as_posix(), IPDB_VIM_READY=(root / 'ready').as_posix(),
+                       IPDB_VIM_STATE=(root / 'state').as_posix(),
+                       IPDB_BRIDGE=Path(__file__).with_name('source_vim.vim').resolve().as_posix())
+            command = [shutil.which('vim'), '-N', '-u', 'NONE', '-i', 'NONE', '-n', '-es',
+                       '-V1' + (root / 'vim.log').as_posix(), '-S', script.as_posix()]
+            result = subprocess.run(command, env=env, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)
+            self.assertEqual(result.returncode, 0, (root / 'vim.log').read_text(errors='replace'))
+            self.assertEqual(json.loads((root / 'snapshots').read_text()),
+                             [[name, line, lang, lang] for name, line, lang in stops])
+            self.assertEqual((root / 'errors').read_text(), '')
+
+    @unittest.skipUnless(shutil.which('vim'), 'System Vim required')
     def test_native_vim_cursor_motion_does_not_queue_a_bridge_redraw(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()

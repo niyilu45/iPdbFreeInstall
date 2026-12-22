@@ -55,14 +55,28 @@ def Activate():
 
 if __name__ == '__main__':
     from launch_mode import CheckpointOption
-    checkpoint, arguments = CheckpointOption(sys.argv[1:])
-    replay, arguments = CheckpointOption(arguments, '--checkpoint-replay')
+    arguments = sys.argv[1:]
+    native = checkpoint = replay = False
+    # Only consume launcher flags before the script. Vim puts --plain first.
+    while True:
+        found, arguments = CheckpointOption(arguments, '--native')
+        native |= found
+        snap, arguments = CheckpointOption(arguments)
+        checkpoint |= snap
+        repeat, arguments = CheckpointOption(arguments, '--checkpoint-replay')
+        replay |= repeat
+        if not (found or snap or repeat):
+            break
+    if checkpoint and replay:
+        sys.exit('Choose either --checkpoint or --checkpoint-replay.')
+    if native and arguments[:1] in (['--tui'], ['--pudb']):
+        sys.exit('Use --native with --plain, system Vim or gVim.')
     if checkpoint and sys.platform == 'win32':
         sys.exit('Process checkpoints are unavailable in native Windows Python. Use --checkpoint-replay for a deterministic script.')
     if checkpoint and arguments[:1] == ['--pudb']:
         sys.exit('The checkpoint launch option requires ipdb, use --plain, --tui, or Vim mode.')
     if replay:
-        if sys.platform != 'win32':
+        if sys.platform != 'win32' and not native:
             sys.exit('The replay checkpoint launch option is for native Windows Python.')
         if arguments[:1] in (['--pudb'], ['--tui']):
             sys.exit('Use --checkpoint-replay in plain, system Vim, or gVim mode.')
@@ -75,9 +89,24 @@ if __name__ == '__main__':
         if arguments[:1] not in (['--source-vim'], ['--source-gvim']):
             from replay_session import SuperviseReplay
             try:
-                sys.exit(SuperviseReplay(Path(__file__).resolve(), script_arguments))
+                options = ['--native'] if native else []
+                sys.exit(SuperviseReplay(Path(__file__).resolve(), options + script_arguments))
             except OSError as error:
-                sys.exit('Could not start native Windows replay: {}'.format(error))
+                sys.exit('Could not start replay: {}'.format(error))
+    if native and arguments[:1] not in (['--source-vim'], ['--source-gvim']):
+        from native_debug import GdbError, Launch, Receive, Tell
+        if arguments[:1] == ['--plain']:
+            arguments = arguments[1:]
+        worker = os.environ.pop('IPDB_NATIVE_WORKER', None)
+        try:
+            if worker is None:
+                sys.exit(Launch(Path(__file__).resolve(), arguments))
+            session = Path(worker)
+            Tell(session, 'pid', os.getpid())
+            Receive(session, 'ready')
+        except (RuntimeError, OSError, GdbError, EOFError, ValueError) as error:
+            sys.exit('[ipdb] Native debugger: {}'.format(error))
+        arguments.insert(0, '--plain')
     sys.argv[1:] = arguments
     if not os.environ.get('IPDB_REPLAY_TARGET'):
         print('[ipdb] Starting with Python {}: {}'.format(sys.version.split()[0], sys.executable), file=sys.stderr, flush=True)
@@ -124,7 +153,8 @@ if __name__ == '__main__':
         else:
             from source_vim import Run
         try:
-            sys.exit(Run(['--checkpoint-replay'] + arguments if replay else arguments))
+            options = (['--native'] if native else []) + (['--checkpoint-replay'] if replay else [])
+            sys.exit(Run(options + arguments))
         except (RuntimeError, OSError) as error:
             sys.exit(str(error))
     if mode == 'pudb':
@@ -144,7 +174,7 @@ if __name__ == '__main__':
     if sys.platform == 'win32' and os.environ.get('IPDB_CONEMU_HELPER'):
         from windows_vim import InstallConEmuKeys
         InstallConEmuKeys()
-    if sys.platform == 'win32' and os.environ.get('IPDB_REPLAY_SESSION'):
+    if not native and sys.platform == 'win32' and os.environ.get('IPDB_REPLAY_SESSION'):
         from replay_checkpoints import RunReplayWorker
         sys.exit(RunReplayWorker(arguments, ipdb_main))
     from reload_code import RunDebugger
@@ -154,7 +184,16 @@ if __name__ == '__main__':
         from terminal_keys import ConfigureInput, RestoreInput
         saved_input = ConfigureInput()
     try:
-        exit_code = Supervise(RunDebugger)
+        if native:
+            from native_calls import InstallNative
+            InstallNative(session)
+            if os.environ.get('IPDB_REPLAY_SESSION'):
+                from replay_checkpoints import RunReplayWorker
+                exit_code = RunReplayWorker(arguments, ipdb_main, mixed=True)
+            else:
+                exit_code = RunDebugger()
+        else:
+            exit_code = Supervise(RunDebugger)
     finally:
         if saved_input is not None:
             RestoreInput(saved_input)

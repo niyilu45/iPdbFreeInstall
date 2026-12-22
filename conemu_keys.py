@@ -140,6 +140,29 @@ def ConsoleWindow(kernel):
     return WinApi(kernel, 'GetConsoleWindow', wintypes.HWND)()
 
 
+def WindowData(user):
+    name = 'GetWindowLongPtrW' if ctypes.sizeof(ctypes.c_void_p) == 8 else 'GetWindowLongW'
+    return WinApi(user, name, ctypes.c_void_p, wintypes.HWND, ctypes.c_int)
+
+
+def PaneFocus(window, origin, target):
+    """Read the active console of this ConEmu window, even when it is in the background."""
+    if not (window and origin and target) or sys.platform != 'win32':
+        return None
+    user = ctypes.WinDLL('user32', use_last_error=True)
+    visible = WinApi(user, 'IsWindowVisible', wintypes.BOOL, wintypes.HWND)
+    if not visible(origin) or not visible(target):
+        return 'away'
+    data = WindowData(user)
+    # The canvas stores the real console HWND. GWLP_USERDATA holds the active one.
+    active, start, end = data(window, -21), data(origin, 0), data(target, 0)
+    if not active or not start or not end or start == end:
+        return None
+    if active == end:
+        return 'target'
+    return 'origin' if active == start else 'away'
+
+
 class ActivePane:
     def __init__(self, user, kernel, window, draw=0, back=0):
         class GuiInfo(ctypes.Structure):
@@ -154,8 +177,7 @@ class ActivePane:
         self.pane_windows = tuple(handle for handle in (draw, back) if handle)
         self.foreground = WinApi(user, 'GetForegroundWindow', wintypes.HWND)
         self.is_child = WinApi(user, 'IsChild', wintypes.BOOL, wintypes.HWND, wintypes.HWND)
-        get_long = 'GetWindowLongPtrW' if ctypes.sizeof(ctypes.c_void_p) == 8 else 'GetWindowLongW'
-        self.window_data = WinApi(user, get_long, ctypes.c_void_p, wintypes.HWND, ctypes.c_int)
+        self.window_data = WindowData(user)
         # ConEmu stores the real console HWND in the canvas's WindowLongDCWnd_ConWnd field.
         self.console = (self.window_data(draw, 0) if draw else None) or ConsoleWindow(kernel)
         self.info_type = GuiInfo
@@ -273,7 +295,7 @@ def RuntimeNavigation(environment, switch, resize):
             try:
                 operation, *arguments = action
                 if operation == 'move':
-                    switch('Split(2,{},{})'.format(*arguments))
+                    switch(*arguments)
                 else:
                     resize(*arguments)
             except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:

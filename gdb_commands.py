@@ -11,7 +11,7 @@ COMMANDS = (
     'backtrace', 'break', 'checkpoint', 'clear', 'commands', 'condition',
     'continue', 'debug', 'delete', 'disable', 'display', 'enable', 'exit',
     'finish', 'frame', 'help', 'ignore', 'info', 'interact', 'jump', 'list',
-    'next', 'print', 'pudb', 'quit', 'restart', 'return', 'rtime', 'run', 'set',
+    'next', 'plot', 'print', 'pudb', 'quit', 'restart', 'return', 'rtime', 'run', 'set',
     'source', 'step', 'tbreak', 'undisplay', 'until', 'up', 'where', 'whatis',
 )
 ALIASES = {
@@ -86,6 +86,12 @@ def Translate(line, native_commands=()):
     else:
         resolved = Resolve(command, COMMANDS, ALIASES)
     command = resolved
+    if command == 'plot':
+        # Two bare names are also accepted without the comma.
+        import keyword
+        words = argument.split()
+        if len(words) == 2 and all(name.isidentifier() and not keyword.iskeyword(name) for name in words):
+            argument = ', '.join(words)
     if command in ('info', 'delete', 'enable', 'disable') and argument:
         subcommand, remainder = SplitArgument(argument)
         choices = ('breakpoints', 'locals', 'args', 'checkpoints', 'display', 'timing') if command == 'info' else ('breakpoints', 'checkpoint', 'display')
@@ -138,6 +144,7 @@ def ParseIds(argument):
 
 def Install():
     from IPython.core.debugger import Pdb
+    from plot_events import Plot
     from completion import AmbiguousBuffer, InstallCompletion, ResolveBreakpointFile
     if getattr(Pdb, '_portable_gdb', False):
         return
@@ -556,6 +563,7 @@ def Install():
     Pdb.do_enable_display = EnableDisplay
     Pdb.do_disable_display = DisableDisplay
     Pdb.do_info = Info
+    Pdb.do_plot = Plot
     Pdb.do_print_format = PrintFormat
     Pdb.do_backtrace = Backtrace
     Pdb.do_frame = Frame

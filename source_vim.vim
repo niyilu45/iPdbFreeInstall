@@ -919,6 +919,9 @@ function! s:FocusConEmuDebugger() abort
   endif
   let channel = job_getchannel(worker)
   let reply = ch_read(channel, {'timeout': 3000})
+  if reply ==# 'cancelled'
+    return
+  endif
   if reply !=# 'ready'
     call job_stop(worker)
     echom empty(reply) ? '[ipdb] Waiting for the debugger pane timed out' : reply
@@ -952,7 +955,50 @@ function! s:FocusConEmuDebugger() abort
   call ch_close_in(channel)
 endfunction
 
+" vim-multiple-cursors reads one key at a time and replays mappings at
+" every cursor. Finish its input loop before moving or resizing a window.
+function! s:BeginMultiCursor() abort
+  let s:multi_cursor = 1
+  let s:pending_window_key = ''
+  let g:multi_cursor_normal_maps["\<C-w>"] = 1
+  let g:multi_cursor_visual_maps["\<C-w>"] = 1
+endfunction
+
+function! s:EndMultiCursor() abort
+  let s:multi_cursor = 0
+  if !empty(get(s:, 'pending_window_key', ''))
+    call feedkeys("\<C-w>" . s:pending_window_key, 'm')
+    let s:pending_window_key = ''
+  endif
+endfunction
+
+function! s:DeferWindowKey(key) abort
+  if !get(s:, 'multi_cursor', 0)
+    return 0
+  endif
+  " A fast command can be part of the same replay. Keep its first copy
+  " and leave the plugin's following <Plug> marker in the input queue.
+  let pending = ''
+  while 1
+    let key = getchar(1)
+    if key is 0 || key is char2nr("\<Plug>") || key is# "\<Plug>"
+      break
+    endif
+    let key = getchar(0)
+    let pending .= type(key) == type(0) ? nr2char(key) : key
+  endwhile
+  if empty(s:pending_window_key)
+    let s:pending_window_key = a:key . pending
+    " Let the plugin finish this round of replay before sending its quit key.
+    call timer_start(0, {timer -> empty(s:pending_window_key) ? 0 : feedkeys(g:multi_cursor_quit_key)})
+  endif
+  return 1
+endfunction
+
 function! IpdbWindowMove(direction) abort
+  if s:DeferWindowKey(a:direction)
+    return
+  endif
   if s:tmux_view || s:windows_console_view
     call s:TrackSourceHeights()
   endif
@@ -1000,6 +1046,9 @@ if !empty($IPDB_TMUX_SOCKET) || s:conemu_keys
 endif
 
 function! s:ConEmuResize(action, count) abort
+  if s:DeferWindowKey(a:action)
+    return
+  endif
   if winnr('$') > 1
     execute a:count . 'wincmd ' . a:action
     call s:TrackSourceHeights()
@@ -1013,6 +1062,21 @@ if s:conemu_keys && empty($IPDB_TMUX_SOCKET) && !empty($IPDB_CONEMU_CONFIG)
   nnoremap <silent> <C-w>+ :<C-u>call <SID>ConEmuResize('+', v:count1)<CR>
   nnoremap <silent> <C-w>- :<C-u>call <SID>ConEmuResize('-', v:count1)<CR>
   nnoremap <silent> <C-w>= :<C-u>call <SID>ConEmuResize('=', 1)<CR>
+  if exists('g:multi_cursor_normal_maps') && exists('g:multi_cursor_visual_maps')
+        \ && !empty(get(g:, 'multi_cursor_quit_key', ''))
+    augroup PortableIpdbMultiCursor
+      autocmd!
+      autocmd User MultipleCursorsPre call s:BeginMultiCursor()
+      autocmd User MultipleCursorsPost call s:EndMultiCursor()
+    augroup END
+    for s:key in ['h', 'j', 'k', 'l']
+      execute 'xnoremap <silent> <C-w>' . s:key . ' :<C-u>call IpdbWindowMove(' . string(s:key) . ')<CR>'
+      execute 'xnoremap <silent> <C-w><C-' . s:key . '> :<C-u>call IpdbWindowMove(' . string(s:key) . ')<CR>'
+    endfor
+    for s:key in ['+', '-', '=']
+      execute 'xnoremap <silent> <C-w>' . s:key . ' :<C-u>call <SID>ConEmuResize(' . string(s:key) . ', v:count1)<CR>'
+    endfor
+  endif
 endif
 
 command! IpdbViewInfo echomsg string({'term': $TERM, 'vim': v:version, 'size': [&lines, &columns], 'view': winsaveview(), 'lazyredraw': &lazyredraw, 'ttyscroll': &ttyscroll, 'background_erase': &t_ut})

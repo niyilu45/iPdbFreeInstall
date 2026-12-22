@@ -1,5 +1,6 @@
-"""Matplotlib main-thread event and nonblocking show regression tests."""
+"""Variable plots, Matplotlib main-thread events and nonblocking show."""
 import importlib.util
+import json
 import os
 import re
 from pathlib import Path
@@ -10,7 +11,97 @@ import time
 import types
 import unittest
 from unittest import mock
-from plot_events import PatchPyplot, GuiPrompt
+from plot_events import GuiPrompt, OpenPlot, PatchPyplot, PlotData, SavePlot
+
+
+def ReadPlot(path):
+    content = path.read_text(encoding='utf-8')
+    return json.loads(content.split('<script id="data" type="application/json">', 1)[1].split('</script>', 1)[0])
+
+
+class VariablePlotTests(unittest.TestCase):
+    def test_plot_expressions_and_overlay(self):
+        frame = sys._getframe()
+        a, b = (1, 2, -1), [3, None, float('nan')]
+        self.assertEqual(PlotData(frame, 'a[1:]')['rows'], [[2, -1]])
+        self.assertEqual(PlotData(frame, '(1, 2, 3)')['rows'], [[1, 2, 3]])
+        self.assertEqual(PlotData(frame, 'max(a[1], a[2])')['rows'], [[2]])
+        data = PlotData(frame, 'range(3), [a, b]')
+        self.assertEqual(data['names'], ['a', 'b'])
+        self.assertEqual(data['rows'], [[1, 2, -1], [3, None, None]])
+        self.assertEqual(data['x'], [0, 1, 2])
+        self.assertEqual(data['xLabel'], 'range(3)')
+        self.assertEqual(a, (1, 2, -1))
+
+    def test_numeric_arrays_do_not_require_numpy_in_the_debugger(self):
+        calls = []
+        def Signal():
+            calls.append(1)
+            return types.SimpleNamespace(tolist=lambda: [[1, 2], [3, 4]])
+        data = PlotData(sys._getframe(), 'Signal()')
+        self.assertEqual(data['rows'], [[1, 2], [3, 4]])
+        self.assertEqual(calls, [1])
+        self.assertEqual(data['names'], ['Row 0', 'Row 1'])
+        self.assertIsNone(data['x'])
+
+    @unittest.skipUnless(importlib.util.find_spec('numpy'), 'NumPy required')
+    def test_numpy_matrix_and_slice(self):
+        import numpy as np
+        samples = np.arange(6).reshape(2, 3)
+        frame = sys._getframe()
+        self.assertEqual(PlotData(frame, 'samples')['rows'], [[0, 1, 2], [3, 4, 5]])
+        self.assertEqual(PlotData(frame, 'samples[:, 1]')['rows'], [[1, 4]])
+        self.assertEqual(PlotData(frame, 'samples[0, :], samples[1, :]')['x'], [0, 1, 2])
+
+    def test_rejects_invalid_data(self):
+        for expression in ('[]', '[1], [2, 3]', '[[1], [2, 3]]', '[[[1]]]', '"name"',
+                           '[None]', '[float("inf")]', '[float("nan")], [1]', '1, 2, 3'):
+            with self.subTest(expression=expression), self.assertRaises(ValueError):
+                PlotData(sys._getframe(), expression)
+
+    def test_standalone_html_and_independent_snapshots(self):
+        with tempfile.TemporaryDirectory() as directory:
+            data = PlotData(sys._getframe(), 'len("</script>")')
+            one = SavePlot(data, directory)
+            two = SavePlot(data, directory)
+            self.assertNotEqual(one, two)
+            self.assertEqual(one.parent, Path(directory) / 'ipdCache')
+            self.assertEqual(ReadPlot(one), data)
+            self.assertIn(r'\u003c/script>', one.read_text(encoding='utf-8'))
+
+    def test_browser_only_opens_for_interactive_sessions(self):
+        with mock.patch('plot_events.sys.platform', 'win32'), mock.patch('os.startfile', create=True) as start, \
+                mock.patch('sys.stdin.isatty', return_value=True) as tty, mock.patch.dict(os.environ, {'IPDB_PLOT_OPEN': '1'}):
+            OpenPlot('one.html')
+            tty.return_value = False
+            OpenPlot('two.html')
+            tty.return_value = True
+            os.environ['IPDB_PLOT_OPEN'] = '0'
+            OpenPlot('three.html')
+            start.assert_called_once_with('one.html')
+
+    def test_plain_command_uses_selected_frame_and_keeps_debugger_paused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            script = root / 'waveform.py'
+            script.write_text('def Sample():\n    signal = [7, 8]\n    return signal\n'
+                              'signal = [2, 3]\nt = [0, 0.5]\nSample()\n')
+            launcher = Path(__file__).resolve().with_name('portable_ipdb.py')
+            commands = ['b 3', 'c', 'plot', 'plot missing_name', 'plot []', 'plot t signal',
+                        'p signal', 'up', 'pl signal', 'p signal', 'q', '']
+            result = subprocess.run([sys.executable, '-B', str(launcher), '--plain', str(script)],
+                cwd=directory, input='\n'.join(commands), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                universal_newlines=True, timeout=30, env=dict(os.environ, IPYTHONDIR=directory, IPY_TEST_SIMPLE_PROMPT='1'))
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertIn('Usage: plot', result.stdout)
+            self.assertIn('NameError', result.stdout)
+            self.assertIn('no samples', result.stdout)
+            self.assertIn('[7, 8]', result.stdout)
+            self.assertIn('[2, 3]', result.stdout)
+            self.assertEqual(result.stdout.count('Plot saved to'), 2, result.stdout)
+            plots = sorted((ReadPlot(p) for p in (root / 'ipdCache').glob('plot-*.html')), key=lambda p: p['source'])
+            self.assertEqual([p['rows'] for p in plots], [[[7, 8]], [[2, 3]]])
+            self.assertEqual([p['x'] for p in plots], [[0, .5], None])
 
 
 class PlotTests(unittest.TestCase):

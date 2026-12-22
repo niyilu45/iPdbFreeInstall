@@ -1,4 +1,8 @@
 """Real debugger restart after same-size, same-timestamp source edits."""
+import ast
+import bdb
+import gc
+import importlib.machinery
 import os
 import py_compile
 from pathlib import Path
@@ -7,10 +11,106 @@ import sys
 import tempfile
 import unittest
 import re
-from reload_code import Relocate
+from types import SimpleNamespace
+from unittest import mock
+from reload_code import (RefreshBreakpoints, RefreshSourceFinders, Relocate,
+                         RemoveRunCallbacks)
 
 
 class ReloadTests(unittest.TestCase):
+    def test_reload_restores_the_prompt_and_keeps_program_streams_while_running(self):
+        launcher = Path(__file__).with_name('portable_ipdb.py').resolve()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            script = root / 'redirect.py'
+            script.write_text(
+                'import sys, io\n'
+                'sys.stdout = sys.stderr = open("result.txt", "a")\n'
+                'sys.stdin = io.StringIO("PROGRAM_INPUT\\n")\n'
+                'print(input(), flush=True)\n'
+                'stopped = True\n')
+            commands = 'b 4\nc\nn\nr\n!print("BACK_AT_ENTRY")\nc\nn\nq\n'
+            result = subprocess.run([sys.executable, '-B', str(launcher), '--plain', str(script)],
+                input=commands, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=directory,
+                universal_newlines=True, timeout=30, env=dict(os.environ, IPY_TEST_SIMPLE_PROMPT='1',
+                IPYTHONDIR=directory, IPDB_VIM_STATE=str(root / 'state')))
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertIn('Reloading saved project source', result.stdout)
+            self.assertIn('ipdb> BACK_AT_ENTRY', result.stdout)
+            self.assertEqual((root / 'result.txt').read_text(), 'PROGRAM_INPUT\n' * 2)
+
+    def test_repeated_restart_has_one_path_one_finder_and_no_old_gc_hooks(self):
+        launcher = Path(__file__).with_name('portable_ipdb.py').resolve()
+        with tempfile.TemporaryDirectory() as directory:
+            script = Path(directory) / 'repeated.py'
+            script.write_text(
+                'import gc, sys, threading\n'
+                'sys.path.append("run-only")\n'
+                'def Hook(phase, info):\n    pass\n'
+                'class Handler:\n    def __call__(self, phase, info):\n        pass\n'
+                'gc.callbacks.extend([Hook, Handler()])\n'
+                'stopped = True\n')
+            entry = ("!print('AT_ENTRY', __import__('sys').path.count('run-only'), "
+                     "sum(type(x).__name__ == 'ProjectFinder' for x in __import__('sys').meta_path), "
+                     "sum(getattr(x, '__module__', None) == '__main__' for x in __import__('gc').callbacks), "
+                     "sum(x.name == 'ipdb-reload-notice' for x in __import__('threading').enumerate()))\n")
+            count = 15
+            result = subprocess.run([sys.executable, '-B', str(launcher), '--plain', str(script)],
+                input='b 9\nc\n' + ('r\n' + entry + 'c\n') * count + 'q\n',
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=directory, universal_newlines=True,
+                timeout=30, env=dict(os.environ, IPY_TEST_SIMPLE_PROMPT='1', IPYTHONDIR=directory))
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertEqual(result.stdout.count('AT_ENTRY 0 1 0 0'), count, result.stdout)
+            self.assertEqual(result.stdout.count('Breakpoint 1 hit'), count + 1, result.stdout)
+
+    def test_run_callback_cleanup_preserves_preexisting_and_external_hooks(self):
+        def Existing(phase, info):
+            pass
+        debugger = SimpleNamespace(_portable_project_root=Path(__file__).resolve().parent,
+                                   _portable_initial_modules=set())
+        def Local(phase, info):
+            pass
+        with mock.patch.object(gc, 'callbacks', [Existing, Local, os.getcwd]):
+            RemoveRunCallbacks(debugger, [Existing])
+            self.assertEqual(gc.callbacks, [Existing, os.getcwd])
+
+    def test_reload_refreshes_directory_misses_without_rescanning_archives(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            finder = importlib.machinery.FileFinder(directory,
+                (importlib.machinery.SourceFileLoader, ['.py']))
+            self.assertIsNone(finder.find_spec('new_name'))
+            stamp = root.stat()
+            (root / 'new_name.py').write_text('ready = True\n')
+            os.utime(directory, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            archive, missing = str(root / 'packages.zip'), str(root / 'missing')
+            packed = mock.Mock()
+            with mock.patch.dict(sys.path_importer_cache, {directory: finder, archive: packed, missing: None}):
+                RefreshSourceFinders()
+                self.assertNotIn(missing, sys.path_importer_cache)
+                packed.invalidate_caches.assert_not_called()
+                self.assertIsNotNone(finder.find_spec('new_name'))
+
+    def test_many_breakpoints_share_one_read_and_one_parse_per_revision(self):
+        old = ['v{} = 1\n'.format(i) for i in range(20)]
+        new = ['# comment\n'] + old
+        debugger = SimpleNamespace(message=mock.Mock())
+        with mock.patch.object(bdb.Breakpoint, 'bpbynumber', [None]), \
+                mock.patch.object(bdb.Breakpoint, 'bplist', {}), \
+                mock.patch.object(bdb.Breakpoint, 'next', 1), \
+                mock.patch('reload_code.ReadSource', return_value=new) as read, \
+                mock.patch('reload_code.ast.parse', wraps=ast.parse) as parse:
+            for line in range(1, len(old) + 1):
+                bp = bdb.Breakpoint(__file__, line, cond='a == 1')
+                bp._portable_source = list(old)
+            RefreshBreakpoints(debugger)
+            read.assert_called_once_with(__file__)
+            self.assertEqual(parse.call_count, 2)
+            for bp in bdb.Breakpoint.bpbynumber[1:]:
+                self.assertEqual(bp.line, bp.number + 1)
+                self.assertEqual(bp.cond, 'a == 1')
+                self.assertEqual(bdb.Breakpoint.bplist[__file__, bp.line], [bp])
+
     def test_script_has_native_search_path_on_launch_and_restart(self):
         launcher = Path(__file__).with_name('portable_ipdb.py').resolve()
         with tempfile.TemporaryDirectory() as directory:

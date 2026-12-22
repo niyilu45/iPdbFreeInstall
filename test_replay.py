@@ -15,12 +15,24 @@ NOTICE = b'Restoring a replay checkpoint reruns the script from the start in a s
 
 @unittest.skipUnless(sys.platform == 'win32', 'Native Windows Python required')
 class ReplayTests(unittest.TestCase):
+    def test_ready_file_retries_transient_windows_access_errors(self):
+        from unittest.mock import patch
+        from replay_session import ReadJson
+        with patch('replay_session.time.sleep') as wait:
+            with patch.object(Path, 'read_text', side_effect=[PermissionError(), '{"error": null}']):
+                self.assertEqual(ReadJson('ready.json'), {'error': None})
+                wait.assert_called_once_with(0.01)
+            with patch.object(Path, 'read_text', side_effect=PermissionError()) as read:
+                with self.assertRaises(PermissionError):
+                    ReadJson('ready.json')
+                self.assertEqual(read.call_count, 7)
+
     @contextmanager
-    def Session(self, script):
-        launcher = Path(__file__).with_name('portable_ipdb.py')
+    def Session(self, script, cwd=None):
+        launcher = Path(__file__).resolve().with_name('portable_ipdb.py')
         env = dict(os.environ, IPY_TEST_SIMPLE_PROMPT='1')
         process = subprocess.Popen([sys.executable, str(launcher), '--plain', '--checkpoint-replay', str(script)],
-                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, cwd=cwd)
         output = bytearray()
 
         # readline() cannot see an interactive prompt until its trailing newline.
@@ -100,6 +112,22 @@ class ReplayTests(unittest.TestCase):
                 command(b'checkpoint', NOTICE, b'Replay checkpoint 1 created')
                 self.assertEqual(output.count(NOTICE), 1)
 
+    def test_plot_snapshots_respect_replay_expression_checks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            script = Path(directory) / 'sample.py'
+            script.write_text('values = [1, 2]\nvalues.append(3)\nprint(values)\n')
+            with self.Session(script, directory) as (command, _):
+                command(b'n')
+                command(b'checkpoint', b'Replay checkpoint 1 created')
+                command(b'plot values.append(9)', b'read-only')
+                command(b'plot values', b'Plot saved to')
+                command(b'n')
+                command(b'pl values[:]', b'Plot saved to')
+                command(b'restart 1', b'Restored replay checkpoint 1')
+                command(b'p values', b'[1, 2]\r\n')
+                command(b'plot values', b'Plot saved to')
+                self.assertEqual(len(list((Path(directory) / 'ipdCache').glob('plot-*.html'))), 3)
+
     def test_edited_source_keeps_the_original_frame_and_checkpoint(self):
         with tempfile.TemporaryDirectory() as directory:
             script = Path(directory) / 'sample.py'
@@ -112,6 +140,22 @@ class ReplayTests(unittest.TestCase):
                 command(b'restart 1', b'The saved source changed')
                 command(b'p value', b'16\r\n')
                 command(b'info checkpoints', b'1  ')
+
+    def test_reload_displays_same_size_edit_with_unchanged_timestamp(self):
+        with tempfile.TemporaryDirectory() as directory:
+            script = Path(directory) / 'Sample.py'
+            script.write_text('value = 14\nprint(value)\n')
+            stamp = script.stat()
+            with self.Session(script) as (command, _):
+                command(b'b 2', b'Breakpoint 1')
+                command(b'c', b'Breakpoint 1 hit')
+                command(b'checkpoint', b'Replay checkpoint 1 created')
+                script.write_text('value = 76\nprint(value)\n')
+                os.utime(script, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+                self.assertIn(b'value = 76', command(b'r'))
+                command(b'i checkpoints', b'No checkpoints')
+                command(b'c', b'Breakpoint 1 hit')
+                command(b'p value', b'76\r\n')
 
     def test_step_stops_at_a_checkpointable_function_line(self):
         with tempfile.TemporaryDirectory() as directory:

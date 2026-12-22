@@ -54,6 +54,127 @@ block. In the current csh/tcsh session run `source ~/.cshrc`, or in the
 current Bash session run `source ~/.bashrc`. Then use `ipdb my.py` from
 any directory.
 
+## Step from Python into C and C++
+
+Start a mixed session with `ipdb --native my.py`. Without the alias, use
+`./ipdbVim.sh --native my.py` on Linux or `ipdbVim.cmd --native my.py`
+on Windows. The plain and gVim launchers accept the same option. Ordinary
+sessions do not start GDB. Windows runs locally without WSL.
+
+Install a matching system GDB and put it on PATH, or set `IPDB_GDB` to
+its full path. The offline bundles include the integration only. Compile
+the native code with debug information readable by GDB, for example
+`gcc -g -O0 -fPIC -shared filter.c -o filter.so` on Linux or
+`gcc -g -O0 -shared filter.c -o filter.dll` with MinGW on Windows.
+Use matching architectures for Python and its libraries. Keep source
+files at their build paths. MSVC-only PDB symbols are outside this mode.
+
+For example, export `int FilterSample(int x) { return 2 * x; }` in
+`filter.c`. Run the following Python script from the build directory.
+
+    import ctypes, os
+    lib = ctypes.CDLL(os.path.abspath('filter.dll' if os.name == 'nt' else 'filter.so'))
+    result = lib.FilterSample(21)
+    print(result)
+
+    ipdb> b 3
+    ipdb> c
+    ipdb> s
+    (gdb) p x
+    (gdb) bt
+    (gdb) fin
+    ipdb> p result
+    42
+
+At a direct ctypes export or CPython extension module function call,
+`s` steps in and `n` steps over. Vim follows the active source in its
+main window. In GDB use `s`, `n`, `fin`, `c`, `p`, `bt`, `frame`,
+`info locals` and `b` to debug the native frames. Returning to the Python
+caller's next line after `s` restores the ipdb prompt. With `c` from
+Python, execution resumes until another breakpoint or the end of the run.
+
+Set `b scale.cpp:12 if x == 21` or `tbreak filter.c:5` at the Python
+prompt, even before loading the library. GDB evaluates native conditions.
+Use `i b`, `dis N1`, `en N1` and `d N1` in ipdb. Native IDs have an N
+prefix here, keeping Python breakpoint 1 independent. At the GDB prompt,
+use its local numbers. Native breakpoints can stop a step-over.
+
+For a foreground executable, stop on a direct `subprocess.run`,
+`subprocess.call` or `subprocess.check_call` statement and enter `s`
+to stop at `main`. Supply an explicit executable path, for example
+`result = subprocess.run(["./worker", "arg"])`. The child gets its own
+GDB and inherits enabled native breakpoints. Use noninteractive programs
+with ordinary inherited output. Optional `cwd` and `run(check=True)` are
+supported. Shell commands, pipes, timeouts, asynchronous Popen and
+ordinary `c` from Python follow the normal subprocess path.
+
+At an in-process library stop, `r` or `q` resumes the call until it can return to
+Python, then requests a script restart or quit. Any remaining native
+side effects can still run. For a stepped executable these commands stop
+the child. Restart the whole session to load a rebuilt library.
+Native mode requires local
+debugging permissions and supports the plain, Vim and gVim launchers.
+For long-running native calls, set a breakpoint before continuing.
+Ctrl+C can be delayed until Python regains control. With native breakpoints
+enabled, ipdb watches C returns on the main thread for restart and quit.
+An existing Python profiler or `rt` takes priority over that hook, so
+extension restart and quit can be deferred to the next Python stop.
+
+### Independent Python and native checkpoints
+
+For a deterministic script with trusted, stateless native functions start
+with `ipdb --native --checkpoint-replay my.py` on Windows or Linux.
+The plain, Vim and gVim launchers accept both options in either order.
+On Windows this runs entirely in native Windows processes.
+
+Using the four-line ctypes example above, save checkpoint 1 in each debugger.
+
+    ipdb> b 3
+    ipdb> c
+    ipdb> checkpoint
+    ipdb> s
+    (gdb) checkpoint
+    (gdb) i checkpoints
+    (gdb) restart 1
+    (gdb) p x
+    (gdb) c
+    ipdb> p result
+    ipdb> restart 1
+
+Each prompt manages its own numbered list with up to eight entries.
+`restart 1` keeps the saved checkpoint reusable. `d checkpoint 1-3`
+deletes only the entries on the current side and reports missing IDs.
+Native checkpoints belong to the current isolated call or foreground
+executable and expire when it returns. The next invocation starts at 1.
+`r` from either prompt restarts the whole script and resets both lists.
+
+* At `ipdb>`, restoring replays Python in a new process. The launcher
+  checks the script, execution path, variables, recorded binary digests
+  and call arguments. Completed native calls in the replayed prefix use
+  recorded numeric results or exit codes. Library loading can run initializers
+  again. Python breakpoints and displays come from the saved checkpoint.
+  The current native breakpoint IDs, conditions and enabled states carry over.
+* At `(gdb)`, restoring reruns only the current native invocation under a
+  fresh GDB. Python waits for the final result. The launcher checks the
+  binary and stopped source, reproduces the debugging steps and compares
+  stack locations and available scalar locals. A failed check leaves the
+  original debugger at its current stop. File writes, devices and external
+  effects cannot be undone and can be repeated during native replay.
+* Mixed replay accepts simple scripts using built-in values, plain
+  `import ctypes, os`, direct named `ctypes.CDLL` exports with numeric
+  arguments and scalar or void results, and `import subprocess` with the
+  foreground calls described above. Use explicit local paths. For a native
+  checkpoint, use `s` on the call, or set a native breakpoint for a DLL.
+  Debugged library calls run in a separate helper. Pointers, shared buffers,
+  callbacks, persistent native state, CPython extension modules and interactive
+  programs are outside this mode. Use ordinary `--native` for those scripts.
+
+On Linux with single-threaded programs and GDB process checkpoint support,
+`ipdb --native my.py` also supports process snapshots at Python stops and
+inside a stepped standalone executable. In this mode a Python process
+snapshot includes all in-process library memory. To restore a library call
+independently, opt in to the isolated replay mode described above.
+
 ## In-code breakpoints
 
 Add the extracted bundle directory to sys.path, then:
@@ -193,6 +314,8 @@ PuDB retains its own command/key interface.
 | frame 1 / f 1 | Select frame #1; p and info locals use that frame |
 | up / u | Move toward the caller; use frame N to select any frame |
 | print expression / p expression | Evaluate a Python expression |
+| plot y / pl y | Plot a numeric expression in the selected frame |
+| plot x, y | Plot y against x |
 | next / n, step / s, continue / c | Execute or resume |
 | finish / fin | Run until the current function returns |
 | run / r | Restart the script from the beginning |
@@ -217,6 +340,13 @@ Press Enter on an empty command line to repeat the previous command. `c 100`
 runs up to 100 successive continues. `n` and `s` also accept a count.
 Ctrl+C cancels pending repeats and pauses a running program. Enter an explicit
 command to start repeating again.
+
+On a Python line such as `for i in range(5): total += i`, one `n`
+executes the whole loop and stops at the next statement or function
+return. Use `s` to inspect individual iterations. A regular breakpoint
+on that same line stays set for later visits. Conditional and temporary
+breakpoints, exceptions and Ctrl+C can still interrupt the loop.
+Multiline loops retain normal line-by-line stepping.
 
 ## Linux checkpoints (experimental)
 
@@ -281,6 +411,37 @@ live iterator variables are refused. The replay prefix suppresses script
 prints. Debugger expressions and breakpoint conditions support read-only
 inspection without function calls. Restoring also restores the breakpoints
 and displays saved with that checkpoint.
+
+## Plot variables
+
+While paused at an ipdb prompt, use `plot` or `pl` to inspect data without
+resuming the program. Use `help plot` in the debugger for a quick reference.
+
+| Command | Result |
+| --- | --- |
+| `plot signal` | Show samples against their zero-based index |
+| `pl signal[:200]` | Show the first 200 samples |
+| `plot time, signal` | Use time as the horizontal axis |
+| `plot [left, right]` | Overlay two signals with the same sample count |
+| `plot time, samples[0]` | Show one row of a matrix against time |
+| `plot samples[:, 1]` | Show the second column of a NumPy array |
+
+Expressions use the selected stack frame. A scalar produces one point.
+Lists, tuples, ranges and NumPy arrays are supported. Each row of a 2-D
+array is a signal. X and Y must have the same sample count. Missing or
+nonfinite Y samples appear as gaps. Use a real component or magnitude for
+complex data. In replay mode the usual read-only expression checks apply.
+
+The debugger writes a separate, self-contained HTML file in `ipdCache`
+under the launch directory and prints its path. On an interactive desktop
+it opens the file in the default browser. Hover to read values, drag or
+scroll to zoom, double-click to reset, and click a signal to toggle it.
+Use **Save PNG** to export the current view.
+
+The files contain the plotted data and remain after restart or exit.
+Delete them when finished. Redirected input and headless Linux sessions
+only save the file. Set `IPDB_PLOT_OPEN=0` to skip automatic opening.
+Plotting uses no external service and requires no Matplotlib installation.
 
 ## Automatic expression display
 
@@ -460,7 +621,7 @@ The readline and prompt-toolkit debugger prompts complete:
 - GDB subcommands: i dis<Tab> -> i display, dis disp<Tab> -> dis display.
 - Current-frame variables: p sample_c<Tab> -> p sample_count.
 - Object attributes: disp sample_values.ap<Tab> -> disp sample_values.append.
-- Expressions in condition, display, print, set-variable, and break-if commands.
+- Expressions in condition, display, plot, print, set-variable, and break-if commands.
 - Loaded Vim Python files for `break` and `tbreak`. Type `b hel<Tab>`, then add
   `:LINE`. If more than one buffer has that filename, enter a relative or
   absolute path, such as `b src/helper.py:17`.
@@ -638,6 +799,10 @@ the split panes.
 From Vim, press `Ctrl+W j` to move down to ipdb. From ipdb, press `Ctrl+W k`
 to move back up, including while the debugged program is running. `Ctrl+W`
 followed by an arrow key also switches panes. The mouse can select either pane.
+Each ipdb tab targets its own Vim and debugger panes. Switching tabs cancels
+a pending handoff. With `vim-multiple-cursors` active in Normal or Visual
+mode, a window shortcut ends multi-cursor editing and runs once, even with
+several cursors. The plugin stays available for the next edit.
 Use `Ctrl+W +` or `Ctrl+W -` to change the current pane's height and
 `Ctrl+W =` to make the panes equal. For a count, use `5 Ctrl+W +` in Vim
 or `Ctrl+W 5 +` in the debugger pane, including while the program is running.
@@ -693,6 +858,14 @@ Automatic reruns release the previous run's debugger frames and newly loaded
 project modules before starting the script again. The post-mortem prompt keeps
 the failed run's stack and locals available for inspection. Leaving that prompt
 releases the failed run, and `q` ends the debugger session immediately.
+
+Each run starts with the launcher's module search path. Paths appended by the
+script and garbage collection callbacks defined and registered by the project
+are scoped to that run. If the script redirects standard input or output, ipdb
+still uses the terminal for commands and restores the script's streams on resume.
+An explicit reload taking longer than two seconds prints a single
+`[ipdb] Slow reload at ...` message with the active Python location and its
+callers. This diagnostic leaves cleanup code running so it can release resources.
 
 On Windows, ipdb closes COM ports opened through pySerial when a run finishes,
 before inspecting an uncaught failure or program exit, and on restart. Normal

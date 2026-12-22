@@ -15,6 +15,8 @@ import pdb
 import atexit
 import signal
 import threading
+import types
+from functools import partial
 import weakref
 from traceback import format_exception_only, print_exc
 
@@ -122,30 +124,48 @@ def SyntaxLocation(error):
         return filename, max(1, error.lineno or 1)
 
 
-def Relocate(old, new, line):
+def StatementIndex(lines, indexes):
+    key = tuple(lines)
+    if key not in indexes:
+        try:
+            tree = ast.parse(''.join(lines))
+        except (SyntaxError, ValueError, RecursionError):
+            indexes[key] = None
+            return None
+        scopes = {}
+
+        pending = [(tree, ())]
+        while pending:
+            node, scope = pending.pop()
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                scope = scope + (node.name,)
+            if hasattr(node, 'lineno'):
+                scopes[node.lineno] = scope
+            pending.extend((child, scope) for child in reversed(list(ast.iter_child_nodes(node))))
+        positions = {}
+        for number, text in enumerate(lines, 1):
+            positions.setdefault((scopes.get(number), text.strip()), []).append(number)
+        indexes[key] = (scopes, positions)
+    return indexes[key]
+
+
+def Relocate(old, new, line, indexes=None):
     """Only retain a location when the original statement can be identified."""
     if not 1 <= line <= len(old):
         return None
     if old == new:
         return line
-    def Scopes(lines):
-        result = {}
-        tree = ast.parse(''.join(lines))
-        def Visit(node, scope):
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                scope = scope + (node.name,)
-            if hasattr(node, 'lineno'):
-                result[node.lineno] = scope
-            for child in ast.iter_child_nodes(node):
-                Visit(child, scope)
-        Visit(tree, ())
-        return result
-    old_scopes, new_scopes = Scopes(old), Scopes(new)
-    target = old[line - 1].strip()
-    candidates = [index + 1 for index, text in enumerate(new)
-                  if text.strip() == target and new_scopes.get(index + 1) == old_scopes.get(line)]
-    originals = [index + 1 for index, text in enumerate(old)
-                 if text.strip() == target and old_scopes.get(index + 1) == old_scopes.get(line)]
+    if indexes is None:
+        indexes = {}
+    before = StatementIndex(old, indexes)
+    after = StatementIndex(new, indexes)
+    if before is None or after is None:
+        return None
+    old_scopes, old_positions = before
+    _, new_positions = after
+    target = (old_scopes.get(line), old[line - 1].strip())
+    candidates = new_positions.get(target, ())
+    originals = old_positions[target]
     if len(candidates) == 1 and len(originals) > 1:
         return None
     if len(candidates) == 1:
@@ -166,14 +186,19 @@ def Relocate(old, new, line):
 
 
 def RefreshBreakpoints(debugger):
+    # Keep snapshots local to one refresh. Breakpoints in the same file may
+    # have been created against different revisions of its source.
+    sources, indexes = {}, {}
     for breakpoint in bdb.Breakpoint.bpbynumber[1:]:
         if breakpoint is None or not hasattr(breakpoint, '_portable_source'):
             continue
-        try:
-            new = ReadSource(breakpoint.file)
-            line = Relocate(breakpoint._portable_source, new, breakpoint.line)
-        except (OSError, SyntaxError, UnicodeError):
-            line = None
+        if breakpoint.file not in sources:
+            try:
+                sources[breakpoint.file] = ReadSource(breakpoint.file)
+            except (OSError, SyntaxError, UnicodeError):
+                sources[breakpoint.file] = None
+        new = sources[breakpoint.file]
+        line = None if new is None else Relocate(breakpoint._portable_source, new, breakpoint.line, indexes)
         if line is None:
             breakpoint.disable()
             debugger.message('Breakpoint {} disabled: original source cannot be uniquely located in {}. Set it again after reviewing the edit.'.format(breakpoint.number, DisplayPath(breakpoint.file)))
@@ -200,6 +225,29 @@ def Within(filename, root):
         return True
     except (OSError, RuntimeError, ValueError, TypeError):
         return False
+
+
+def RemoveRunCallbacks(debugger, previous):
+    # gc.collect() runs before the new script starts. A hook left by the old
+    # script could wait for workers that no longer exist, or run again on
+    # every restart. Leave pre-existing and external library hooks alone.
+    def Owned(callback):
+        if any(callback is item for item in previous):
+            return False
+        while isinstance(callback, partial):
+            callback = callback.func
+        if isinstance(callback, types.MethodType):
+            callback = callback.__func__
+        elif not isinstance(callback, types.FunctionType):
+            callback = getattr(type(callback), '__call__', None)
+        if not isinstance(callback, types.FunctionType):
+            return False
+        if callback.__globals__ is getattr(sys.modules.get('__main__'), '__dict__', None):
+            return True
+        return (callback.__module__ not in debugger._portable_initial_modules
+                and Within(callback.__code__.co_filename, debugger._portable_project_root))
+
+    gc.callbacks[:] = [item for item in gc.callbacks if not Owned(item)]
 
 
 class FreshSource(importlib.machinery.SourceFileLoader):
@@ -242,6 +290,41 @@ def DropProjectModules(debugger):
             delattr(parent_module, child)
 
 
+def RefreshSourceFinders():
+    # A global invalidate_caches() re-reads packages.zip once per imported
+    # subpackage. Only directory lookups and cached misses affect .py edits.
+    for path, finder in list(sys.path_importer_cache.items()):
+        if finder is None or (isinstance(path, str) and not os.path.isabs(path)):
+            sys.path_importer_cache.pop(path, None)
+        elif isinstance(finder, importlib.machinery.FileFinder):
+            finder.invalidate_caches()
+
+
+def ReportSlowReload(thread, stream):
+    # Avoid reading source or acquiring import locks on a stalled restart.
+    frame = sys._current_frames().get(thread)
+    locations = []
+    while frame is not None and len(locations) < 4:
+        code = frame.f_code
+        locations.append('{}:{} in {}'.format(os.path.basename(code.co_filename),
+                                              frame.f_lineno, code.co_name))
+        frame = frame.f_back
+    if locations:
+        try:
+            print('[ipdb] Slow reload at ' + ' <- '.join(locations), file=stream, flush=True)
+        except (OSError, ValueError):
+            pass
+
+
+def StopReloadNotice(debugger):
+    timer = getattr(debugger, '_portable_reload_notice', None)
+    if timer is not None:
+        debugger._portable_reload_notice = None
+        timer.cancel()
+        # Checkpoint snapshots require a single-threaded process at the prompt.
+        timer.join(timeout=0.25)
+
+
 def Refresh(debugger):
     pyplot = sys.modules.get('matplotlib.pyplot')
     if pyplot is not None and getattr(pyplot.show, '_portable_nonblocking', False) is True:
@@ -254,7 +337,7 @@ def Refresh(debugger):
     finder = ProjectFinder(debugger._portable_project_root, debugger._portable_initial_modules)
     debugger._portable_project_finder = finder
     sys.meta_path.insert(0, finder)
-    importlib.invalidate_caches()
+    RefreshSourceFinders()
     RefreshBreakpoints(debugger)
     linecache.clearcache()
     from checkpoints import Manager
@@ -411,16 +494,22 @@ def Install():
                 CancelRepeats(self)
                 raise
 
+        # input() uses process streams even when pdb.message() uses the
+        # debugger's own stdout. Never read commands from a script's file.
+        streams = sys.stdin, sys.stdout, sys.stderr
+        sys.stdin, sys.stdout, sys.stderr = getattr(self, '_portable_streams', streams)
         self.cmdloop = Read
         try:
             return original_cmdloop(self)
         finally:
+            sys.stdin, sys.stdout, sys.stderr = streams
             if previous is None:
                 del self.cmdloop
             else:
                 self.cmdloop = previous
 
     def CommandLoop(self):
+        StopReloadNotice(self)
         # Counted resume advances through actual debugger stops without faking keystrokes.
         allow_kbdint = self.allow_kbdint
         self.allow_kbdint = True
@@ -516,8 +605,15 @@ def Install():
     def Wrap(original, source_filename, script_type=None):
         def Execute(self, target):
             serial_ports = SerialPorts()
+            self._portable_streams = sys.stdin, sys.stdout, sys.stderr
+            previous_callbacks = tuple(gc.callbacks)
             try:
-                return ExecuteRun(self, target, serial_ports)
+                try:
+                    return ExecuteRun(self, target, serial_ports)
+                finally:
+                    StopReloadNotice(self)
+                    sys.stdin, sys.stdout, sys.stderr = self._portable_streams
+                    RemoveRunCallbacks(self, previous_callbacks)
             except (pdb.Restart, SystemExit):
                 raise
             except BaseException as error:
@@ -541,6 +637,11 @@ def Install():
                 self._portable_initial_modules = set(sys.modules)
                 self._portable_launch_directory = Path.cwd()
                 self._portable_project_root = self._portable_launch_directory
+                self._portable_initial_path = list(sys.path)
+            else:
+                # A script can append to sys.path on every invocation. Start
+                # each run with the launcher's path, retaining list identity.
+                sys.path[:] = self._portable_initial_path
             if script_type is not None and isinstance(target, script_type):
                 # ipdb supplies the original argument on every run. Resolve it
                 # from the launch directory even if the script changed cwd.
@@ -549,6 +650,15 @@ def Install():
                 if target != script:
                     target = script_type(script)
             if getattr(self, '_portable_reload_pending', False):
+                timer = threading.Timer(2.0, ReportSlowReload, (threading.get_ident(), self.stdout))
+                timer.name = 'ipdb-reload-notice'
+                timer.daemon = True
+                try:
+                    timer.start()
+                except RuntimeError:
+                    pass
+                else:
+                    self._portable_reload_notice = timer
                 # Modern pdb module targets cache their code on first access.
                 # Refresh before resolving the new target in the native runner.
                 Refresh(self)

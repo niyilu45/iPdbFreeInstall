@@ -65,8 +65,9 @@ def Debug(config):
             environment = Environment(config, origin)
             if origin is not None:
                 from conemu_keys import RuntimeNavigation
+                switch = partial(MoveConEmuPane, config_path=config['config_path'])
                 resize = partial(ResizeConEmu, config_path=config['config_path'])
-                session.enter_context(RuntimeNavigation(environment, ConEmuMacro, resize))
+                session.enter_context(RuntimeNavigation(environment, switch, resize))
             debugger = subprocess.Popen(config['debugger'], env=environment, cwd=config['cwd'])
             if 'debugger_pid' in config:
                 try:
@@ -255,28 +256,71 @@ def AttachConEmuConsole(server):
         raise ctypes.WinError(ctypes.get_last_error())
 
 
-def ConEmuPaneServer(role):
-    config = json.loads(Path(os.environ['IPDB_CONEMU_CONFIG']).read_text())
+def ConEmuPane(config, role):
     pane = json.loads(Path(config[role + '_pane']).read_text(encoding='ascii'))
-    server = int(pane['server'])
+    server = int(pane.get('server') or 0)
     if server <= 0:
         raise RuntimeError('ConEmu did not identify the {} console'.format(role))
-    return server
+    return server, int(pane.get('draw') or '0', 16)
 
 
-def FocusConEmuPane(role):
-    server = ConEmuPaneServer(role)
-    ConEmuMacro('Tab(7,-2)', server)
-    if ConEmuMacro('IsConsoleActive', server) != b'Yes':
-        pane = 'debugger' if role == 'debug' else 'Vim'
-        raise RuntimeError('ConEmu did not focus the {} console'.format(pane))
-    return server
+def FocusConEmuPane(role, config_path=None):
+    from conemu_keys import PaneFocus
+
+    config = json.loads(Path(config_path or os.environ['IPDB_CONEMU_CONFIG']).read_text())
+    server, target = ConEmuPane(config, role)
+    origin, start = ConEmuPane(config, 'debug' if role == 'source' else 'source')
+    window = int(os.environ.get('ConEmuHWND') or '0', 16)
+    if server == origin or str(origin) != os.environ.get('ConEmuServerPID'):
+        raise RuntimeError('ConEmu pane does not belong to this ipdb session')
+    state = PaneFocus(window, start, target)
+    if state == 'away':
+        return None
+    if state == 'target':
+        return server
+
+    # Keep activation and confirmation in the same GUI request. A second
+    # helper process could observe a later switch to a different tab.
+    reply = ConEmuMacro('Tab(7,-2);IsConsoleActive', server)
+    confirmed = reply.rsplit(b';', 1)[-1].strip().lower() == b'yes'
+    started = time.monotonic()
+    retried = False
+    while True:
+        state = PaneFocus(window, start, target)
+        if state == 'away':
+            return None
+        if state == 'target' or (state is None and confirmed):
+            return server
+        if state is None and ConEmuMacro('IsConsoleActive', server).lower() == b'yes':
+            return server
+        elapsed = time.monotonic() - started
+        # A confirmed switch may already have been reversed by another chord.
+        if confirmed and state == 'origin' and elapsed >= 0.08:
+            return None
+        if elapsed >= 0.35:
+            break
+        # Only move relative to the original pane if it is still selected.
+        if state == 'origin' and not retried and elapsed >= 0.08:
+            ConEmuMacro('Split(2,0,{})'.format(-1 if role == 'source' else 1), origin)
+            retried = True
+        time.sleep(0.01)
+    pane = 'debugger' if role == 'debug' else 'Vim'
+    raise RuntimeError('ConEmu did not focus the {} console'.format(pane))
+
+
+def MoveConEmuPane(dx, dy, config_path):
+    if (dx, dy) == (0, -1):
+        return FocusConEmuPane('source', config_path)
+    return ConEmuMacro('Split(2,{},{})'.format(dx, dy))
 
 
 def FocusConEmuDebugger():
     from conemu_keys import WriteConsoleKeys
 
     server = FocusConEmuPane('debug')
+    if server is None:
+        print('cancelled', flush=True)
+        return
     AttachConEmuConsole(server)
     # Vim waits in its mapping while focus changes. Once it stops receiving
     # keys it can send the typeahead already delivered to its old console.
@@ -453,7 +497,8 @@ def InstallConEmuKeys():
         return []
 
     def FocusSource(event):
-        FocusConEmuPane('source')
+        if FocusConEmuPane('source') is None:
+            return
         processor = event.key_processor
         queued = []
         keys = []
@@ -646,7 +691,9 @@ if __name__ == '__main__':
                 FocusConEmuDebugger()
             else:
                 from conemu_keys import WriteConsoleKeys
-                AttachConEmuConsole(ConEmuPaneServer('source'))
+                config = json.loads(Path(os.environ['IPDB_CONEMU_CONFIG']).read_text())
+                server, _ = ConEmuPane(config, 'source')
+                AttachConEmuConsole(server)
                 WriteConsoleKeys(json.load(sys.stdin))
         except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as error:
             print('[ipdb] {}'.format(error), file=sys.stderr, flush=True)

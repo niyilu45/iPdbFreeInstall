@@ -32,6 +32,10 @@ class CompletionTests(unittest.TestCase):
         self.assertEqual(Matches(self.debugger, line, len(line) - 1, len(line)), ['done'])
 
     def test_commands_and_subcommands(self):
+        self.assertEqual(self.Complete('pl'), ['plot'])
+        self.assertEqual(self.Complete('help plo'), ['plot'])
+        self.assertEqual(self.Complete('plot sample_v'), ['sample_values'])
+        self.assertEqual(self.Complete('pl t, sample_v'), ['sample_values'])
         self.assertEqual(self.Complete('chec'), ['checkpoint'])
         self.assertEqual(self.Complete('disp'), ['display'])
         self.assertEqual(self.Complete('i dis'), ['display'])

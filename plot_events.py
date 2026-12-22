@@ -1,4 +1,4 @@
-"""Keep Matplotlib GUI events on the main thread while the debugger is idle."""
+"""Portable variable plots and main-thread event handling for Matplotlib."""
 import ctypes
 import cmd
 import importlib.abc
@@ -6,6 +6,162 @@ import importlib.machinery
 import os
 import sys
 import threading
+
+
+def PlotExpressions(argument):
+    """Split only at a top-level comma, preserving slices and function calls."""
+    import io
+    import tokenize
+
+    depth = 0
+    separator = None
+    for token in tokenize.generate_tokens(io.StringIO(argument).readline):
+        if token.type != tokenize.OP:
+            continue
+        if token.string in '([{':
+            depth += 1
+        elif token.string in ')]}':
+            depth -= 1
+        elif token.string == ',' and depth == 0:
+            if separator is not None:
+                raise ValueError('Usage: plot Y or plot X, Y. Use plot [a, b] to overlay signals.')
+            separator = token.start[1]
+    if separator is None:
+        return None, argument
+    x, y = argument[:separator].strip(), argument[separator + 1:].strip()
+    if not x or not y:
+        raise ValueError('Usage: plot Y or plot X, Y')
+    return x, y
+
+
+def PlotValues(value):
+    # NumPy arrays and scalars expose tolist(). Importing NumPy here would
+    # start native threads in some scripts using fork checkpoints.
+    convert = getattr(value, 'tolist', None)
+    return convert() if callable(convert) else value
+
+
+def PlotSeries(value, axis):
+    import math
+
+    values = value if isinstance(value, (list, tuple, range)) else (value,)
+    if not values:
+        raise ValueError('{} has no samples'.format(axis))
+    points = []
+    for sample in values:
+        if sample is None and axis == 'Y':
+            points.append(None)
+            continue
+        if isinstance(sample, (str, bytes, complex)):
+            raise ValueError('{} requires real numbers'.format(axis))
+        try:
+            number = float(sample)
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError('{} requires a one-dimensional series of real numbers'.format(axis))
+        if not math.isfinite(number):
+            if axis == 'X':
+                raise ValueError('X coordinates must be finite')
+            number = None
+        points.append(number)
+    return points
+
+
+def PlotData(frame, argument):
+    import ast
+
+    x_label, y_label = PlotExpressions(argument)
+
+    def Evaluate(expression):
+        return PlotValues(eval(expression, frame.f_globals, frame.f_locals))
+
+    x = PlotSeries(Evaluate(x_label), 'X') if x_label else None
+    y = Evaluate(y_label)
+    first = PlotValues(y[0]) if isinstance(y, (list, tuple)) and y else None
+    names = [y_label]
+    if isinstance(first, (list, tuple, range)):
+        rows = [PlotSeries(first, 'Y')]
+        rows.extend(PlotSeries(PlotValues(row), 'Y') for row in y[1:])
+        names = ['Row {}'.format(i) for i in range(len(rows))]
+        # Keep labels for an explicit overlay without evaluating it again.
+        expression = ast.parse(y_label, mode='eval').body
+        if isinstance(expression, (ast.List, ast.Tuple)) and all(isinstance(e, ast.Name) for e in expression.elts):
+            names = [e.id for e in expression.elts]
+    else:
+        rows = [PlotSeries(y, 'Y')]
+    count = len(rows[0])
+    if any(len(row) != count for row in rows):
+        raise ValueError('All signal rows must have the same length')
+    if x is not None and len(x) != count:
+        raise ValueError('X and Y lengths differ ({} and {})'.format(len(x), count))
+    if not any(point is not None for row in rows for point in row):
+        raise ValueError('No finite Y values to plot')
+    return {'label': y_label, 'xLabel': x_label or 'Sample index', 'x': x, 'rows': rows, 'names': names,
+            'source': '{}:{}'.format(os.path.basename(frame.f_code.co_filename), frame.f_lineno)}
+
+
+def SavePlot(data, directory):
+    import json
+    from pathlib import Path
+    import tempfile
+
+    template = Path(__file__).with_name('plot_view.html').read_text(encoding='utf-8')
+    header, footer = template.split('<!--PLOT_DATA-->')
+    # A label is arbitrary Python source and could contain a closing script tag.
+    payload = json.dumps(data, allow_nan=False, separators=(',', ':')).replace('<', r'\u003c')
+    folder = Path(directory) / 'ipdCache'
+    folder.mkdir(parents=True, exist_ok=True)
+    output = tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', prefix='plot-', suffix='.html',
+                                         dir=str(folder), delete=False)
+    try:
+        with output:
+            output.write(header)
+            output.write(payload)
+            output.write(footer)
+    except BaseException:
+        try:
+            os.unlink(output.name)
+        except OSError:
+            pass
+        raise
+    return Path(output.name)
+
+
+def OpenPlot(path):
+    if os.environ.get('IPDB_PLOT_OPEN') == '0' or not getattr(sys.stdin, 'isatty', lambda: False)():
+        return
+    if sys.platform == 'win32':
+        os.startfile(str(path))
+    elif sys.platform == 'darwin' or os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY'):
+        import subprocess
+        opener = 'open' if sys.platform == 'darwin' else 'xdg-open'
+        subprocess.Popen([opener, str(path)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def Plot(self, argument):
+    """plot Y  |  plot X, Y  |  plot [a, b]
+
+    Plot a numeric expression in the selected frame using the local browser.
+    Each row of a 2-D value is a signal. Files stay in ipdCache.
+    plot samples[:100]       Plot the first 100 samples.
+    plot time, values[0]     Plot one signal against a time axis.
+    plot [left, right]       Overlay two signals.
+    """
+    if not argument.strip():
+        self.error('Usage: plot Y or plot X, Y')
+        return
+    try:
+        data = PlotData(self.curframe, argument.strip())
+        directory = getattr(self, '_portable_launch_directory', None) or os.getcwd()
+        path = SavePlot(data, directory)
+    except Exception as error:
+        self.error('{}: {}'.format(type(error).__name__, error))
+        return
+    self.message('Plot saved to {}'.format(path))
+    try:
+        OpenPlot(path)
+    except OSError as error:
+        self.message('Could not open the browser ({}). Open the saved file to view the plot.'.format(error))
 
 
 def Pump():

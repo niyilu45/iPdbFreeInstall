@@ -1,0 +1,310 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>ipdb plot</title>
+<style>
+* { box-sizing:border-box }
+body { margin:0; padding:clamp(14px,3vw,42px); background:#0e131b; color:#eef3f9;
+  font:14px system-ui,sans-serif; color-scheme:dark }
+main { max-width:1800px; margin:auto }
+header,footer,nav,.meta,.legend,button { display:flex; align-items:center; gap:12px; flex-wrap:wrap }
+header,footer { justify-content:space-between }
+.meta { font:13px ui-monospace,Consolas,monospace; color:#a5b3c8; overflow-wrap:anywhere }
+.brand { display:flex; align-items:center; gap:8px; font-weight:bold; color:#62e3ca; font-size:16px }
+h1 { font:600 clamp(19px,2.5vw,30px) ui-monospace,Consolas,monospace; margin:15px 0 0; overflow-wrap:anywhere }
+header>div { min-width:0; flex:1 1 280px }
+button { border:1px solid #344152; border-radius:7px; padding:9px 14px; background:#1b2532;
+  color:#e1eaf5; font:500 13px system-ui,sans-serif; cursor:pointer; gap:8px }
+button:hover { border-color:#a5b7ce }
+button:disabled { opacity:.47; cursor:default }
+svg { width:17px; height:17px; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round }
+.brand svg { width:25px; height:22px }
+#save { background:#71e6cf; border-color:#71e6cf; color:#102b28 }
+#save:hover { background:#9bf0de }
+section { border:1px solid #2c3949; border-radius:13px; background:#141c27; margin:24px 0 16px; overflow:hidden }
+.legend { padding:16px 20px; border-bottom:1px solid #2c3949; gap:9px }
+.legend button { padding:6px 9px; font:13px ui-monospace,Consolas,monospace; max-width:100%; overflow-wrap:anywhere }
+.legend button::before { content:''; width:15px; height:3px; border-radius:2px; background:var(--line) }
+.legend [aria-pressed=false] { opacity:.46; text-decoration:line-through }
+.legend output { color:var(--line); min-width:9ch; text-align:right }
+#position { margin-left:auto; font:13px ui-monospace,Consolas,monospace; color:#c5d1e2; overflow-wrap:anywhere }
+canvas { display:block; width:100%; height:clamp(310px,calc(100vh - 296px),1000px); cursor:crosshair; touch-action:none }
+footer { font-size:13px; color:#9eafc4 }
+#size { font-variant-numeric:tabular-nums; color:#c4d1e0 }
+</style>
+<main>
+  <header>
+    <div>
+      <div class="meta">
+        <span class="brand"><svg viewBox="0 0 26 22"><path d="M1 12h5l4-10 6 18 4-10h5"/></svg>ipdb</span>
+        <span id="source"></span>
+      </div>
+      <h1 id="title"></h1>
+    </div>
+    <nav>
+      <button id="reset"><svg viewBox="0 0 20 20"><path d="M3 3v5h5M3 8a7 7 0 1 1 1 7"/></svg>Reset zoom</button>
+      <button id="save"><svg viewBox="0 0 20 20"><path d="M10 2v11m-4-4 4 4 4-4M3 13v4h14v-4"/></svg>Save PNG</button>
+    </nav>
+  </header>
+  <section>
+    <div class="legend"><span id="position"></span></div>
+    <canvas aria-label="Signal plot"></canvas>
+  </section>
+  <footer><span id="size"></span><span>Drag to zoom &nbsp; · &nbsp; Scroll to zoom &nbsp; · &nbsp; Double-click to reset</span></footer>
+</main>
+<script id="data" type="application/json"><!--PLOT_DATA--></script>
+<script>
+'use strict';
+const data = JSON.parse(document.getElementById('data').textContent);
+const {rows, x, label, xLabel} = data;
+const count = rows[0].length;
+const canvas = document.querySelector('canvas'), ctx = canvas.getContext('2d');
+const position = document.getElementById('position'), reset = document.getElementById('reset');
+const colors = ['#62e3ca','#ffb66b','#9da9ff','#f883a6','#cf9aff','#6dc7ff','#c9e273'];
+const enabled = rows.map(() => true);
+const X = i => x ? x[i] : i;
+const ordered = !x || x.every((v,i) => i === 0 || v >= x[i-1]);
+const format = v => v == null ? '—' : String(Number(v.toPrecision(8)));
+const plural = (n, noun) => n.toLocaleString() + ' ' + noun + (n === 1 ? '' : 's');
+document.title = label + ' · ipdb';
+document.getElementById('title').textContent = label;
+document.getElementById('source').textContent = data.source;
+document.getElementById('size').textContent = plural(rows.length,'signal') + '  /  ' + plural(count,'sample') + (rows.length > 1 ? ' per signal' : '');
+const outputs = rows.map((row, i) => {
+  const button = document.createElement('button'), output = document.createElement('output');
+  button.style.setProperty('--line', colors[i % colors.length]);
+  button.setAttribute('aria-pressed', 'true');
+  button.append(rows.length === 1 ? 'Y' : data.names[i], output);
+  button.onclick = () => {
+    if (enabled[i] && enabled.filter(Boolean).length === 1) return;
+    enabled[i] = !enabled[i];
+    button.setAttribute('aria-pressed', enabled[i]);
+    Draw();
+  };
+  position.before(button);
+  return output;
+});
+
+function Extent(series, padding) {
+  let low = Infinity, high = -Infinity;
+  for (const values of series) for (const value of values) {
+    if (value == null) continue;
+    low = Math.min(low, value);
+    high = Math.max(high, value);
+  }
+  if (!isFinite(low)) return [-1,1];
+  const pad = low === high ? Math.abs(low) * .1 || 1 : (high - low) * padding;
+  return [low - pad, high + pad];
+}
+const full = x ? Extent([x], 0) : (count === 1 ? [-1,1] : [0,count - 1]);
+let [left,right] = full, start = null, pointer = null;
+let width, height, ratio, area;
+const ToPixel = v => area.x + (v-left)/(right-left)*area.w;
+const ToValue = px => left + (px-area.x)/area.w*(right-left);
+const Clamp = px => Math.max(area.x,Math.min(area.x + area.w,px));
+
+function Ticks(low, high, limit) {
+  const rough = (high-low)/limit, unit = 10 ** Math.floor(Math.log10(rough));
+  const step = [1,2,2.5,5,10].find(n => n*unit >= rough)*unit;
+  const ticks = [];
+  for (let i = 0; i <= limit+1; i++) {
+    const value = (Math.ceil(low/step)+i)*step;
+    if (value > high) break;
+    ticks.push(value);
+  }
+  return ticks;
+}
+
+function Line(x0,y0,x1,y1,color) {
+  ctx.beginPath();
+  ctx.moveTo(x0,y0);
+  ctx.lineTo(x1,y1);
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1;
+  ctx.stroke();
+}
+
+function Dot(px,py,size,color) {
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.arc(px,py,size,0,Math.PI*2);
+  ctx.fill();
+}
+
+function Bound(value, upper = false) {
+  let lo = 0, hi = count;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi)/2);
+    if (X(mid) < value || (upper && X(mid) === value)) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+function Nearest(value) {
+  if (ordered) {
+    const i = Bound(value);
+    return i && (i === count || value-X(i-1) < X(i)-value) ? i-1 : i;
+  }
+  let best = 0;
+  for (let i = 1; i < count; i++) if (Math.abs(X(i)-value) < Math.abs(X(best)-value)) best = i;
+  return best;
+}
+
+const base = document.createElement('canvas');
+let Y;
+function Draw() {
+  width = canvas.clientWidth;
+  height = canvas.clientHeight;
+  ratio = window.devicePixelRatio || 1;
+  canvas.width = base.width = Math.round(width*ratio);
+  canvas.height = base.height = Math.round(height*ratio);
+  ctx.scale(ratio,ratio);
+  ctx.fillStyle = '#141c27';
+  ctx.fillRect(0,0,width,height);
+  const [low,high] = Extent(rows.filter((_,i) => enabled[i]), .08);
+  ctx.font = '12px Consolas, monospace';
+  const ticks = Ticks(low, high, Math.floor((height - 80)/48));
+  const margin = Math.max(55,...ticks.map(t => ctx.measureText(format(t)).width+26));
+  area = {x:margin, y:24, w:Math.max(1,width-margin-36), h:height-86};
+  Y = v => area.y + (high-v)/(high-low)*area.h;
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#a4b5c9';
+  ctx.textAlign = 'right';
+  for (const t of ticks) {
+    Line(area.x,Y(t),area.x+area.w,Y(t),t === 0 ? '#526277' : '#293749');
+    ctx.fillText(format(t),area.x-12,Y(t));
+  }
+  ctx.textAlign = 'center';
+  for (const t of Ticks(left,right,Math.max(2,Math.floor(area.w/92)))) {
+    Line(ToPixel(t),area.y,ToPixel(t),area.y+area.h,'#293749');
+    const text = format(t);
+    ctx.fillText(text,Math.min(width-ctx.measureText(text).width/2-5,ToPixel(t)),height-42);
+  }
+  ctx.fillText(xLabel,area.x+area.w/2,height-16,area.w);
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(area.x-3,area.y,area.w+6,area.h);
+  ctx.clip();
+  const first = ordered ? Math.max(0, Bound(left)-1) : 0;
+  const end = ordered ? Math.min(count, Bound(right,true)+1) : count;
+  const dense = ordered && end-first > area.w * 5;
+  rows.forEach((row,j) => {
+    if (!enabled[j]) return;
+    const color = colors[j % colors.length];
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.8;
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    for (let i = first; i < end; i++) {
+      if (row[i] == null) continue;
+      const px = ToPixel(X(i)), py = Y(row[i]);
+      if (i === first || row[i-1] == null) ctx.moveTo(px,py);
+      else ctx.lineTo(px,py);
+      // Retain short spikes in dense signals. The inspector always uses the raw data.
+      if (dense) {
+        const column = Math.floor(px);
+        let min = i, max = i;
+        while (i+1 < end && row[i+1] != null && Math.floor(ToPixel(X(i+1))) === column) {
+          i++;
+          if (row[i] < row[min]) min = i;
+          if (row[i] > row[max]) max = i;
+        }
+        if (min > max) [min,max] = [max,min];
+        ctx.lineTo(ToPixel(X(min)),Y(row[min]));
+        ctx.lineTo(ToPixel(X(max)),Y(row[max]));
+        ctx.lineTo(ToPixel(X(i)),Y(row[i]));
+      }
+    }
+    ctx.stroke();
+    for (let i = first; i < end; i++) {
+      if (row[i] != null && (end-first < area.w/16 || (row[i-1] == null && row[i+1] == null))) {
+        Dot(ToPixel(X(i)),Y(row[i]),3,color);
+      }
+    }
+  });
+  ctx.restore();
+  base.getContext('2d').drawImage(canvas,0,0);
+  reset.disabled = left === full[0] && right === full[1];
+  Inspect();
+}
+
+function Inspect() {
+  ctx.drawImage(base,0,0,width,height);
+  const index = pointer == null ? null : Nearest(ToValue(pointer));
+  position.textContent = index == null ? 'Hover to inspect' : xLabel + ' = ' + format(X(index));
+  if (start != null && pointer != null) {
+    ctx.fillStyle = '#62e3ca24';
+    ctx.fillRect(start,area.y,pointer-start,area.h);
+  }
+  const px = index == null ? null : ToPixel(X(index));
+  const visible = px != null && px >= area.x && px <= area.x+area.w;
+  if (visible) Line(px,area.y,px,area.y+area.h,'#8797ad');
+  rows.forEach((row,j) => {
+    const v = index == null || !enabled[j] ? null : row[index];
+    outputs[j].textContent = format(v);
+    if (visible && v != null) {
+      Dot(px,Y(v),5,'#141c27');
+      Dot(px,Y(v),3.5,colors[j % colors.length]);
+    }
+  });
+}
+
+function Zoom(a,b) {
+  if (a < b && b-a >= (full[1]-full[0])*1e-9) {
+    left = Math.max(full[0],a);
+    right = Math.min(full[1],b);
+  }
+  Draw();
+}
+canvas.onpointermove = e => { pointer = Clamp(e.offsetX); Inspect(); };
+canvas.onpointerdown = e => {
+  if (e.button !== 0) return;
+  canvas.setPointerCapture(e.pointerId);
+  start = pointer = Clamp(e.offsetX);
+  Inspect();
+};
+canvas.onpointerup = e => {
+  if (start == null) return;
+  const a = start, b = Clamp(e.offsetX);
+  start = null;
+  if (Math.abs(a-b) > 5) Zoom(ToValue(Math.min(a,b)),ToValue(Math.max(a,b)));
+  else Inspect();
+};
+canvas.onpointerleave = canvas.onpointercancel = () => { start = pointer = null; Inspect(); };
+canvas.onwheel = e => {
+  e.preventDefault();
+  const center = ToValue(Clamp(e.offsetX)), scale = e.deltaY > 0 ? 1.25 : .8;
+  Zoom(center+(left-center)*scale,center+(right-center)*scale);
+};
+reset.onclick = canvas.ondblclick = () => Zoom(...full);
+document.getElementById('save').onclick = () => {
+  const image = document.createElement('canvas');
+  image.width = base.width;
+  image.height = base.height + Math.round(65*ratio);
+  const pen = image.getContext('2d');
+  pen.scale(ratio,ratio);
+  pen.fillStyle = '#141c27';
+  pen.fillRect(0,0,width,height+65);
+  pen.fillStyle = '#eef3f9';
+  pen.font = 'bold 18px Consolas, monospace';
+  pen.fillText(label,22,30,width-44);
+  pen.font = '13px Consolas, monospace';
+  const active = data.names.map((_,i) => i).filter(i => enabled[i]);
+  const slot = Math.min(210, (width-44)/active.length);
+  active.forEach((i,k) => {
+    pen.fillStyle = colors[i % colors.length];
+    pen.fillText(data.names[i],22+slot*k,55,slot*.93);
+  });
+  pen.drawImage(base,0,65,width,height);
+  const link = document.createElement('a');
+  link.download = 'ipdb-plot.png';
+  link.href = image.toDataURL('image/png');
+  link.click();
+};
+window.addEventListener('resize',Draw);
+Draw();
+</script>
+</html>

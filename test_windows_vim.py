@@ -14,29 +14,78 @@ import windows_vim
 
 
 class WindowsVimTests(unittest.TestCase):
+    def Session(self, origin='40'):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        config = root / 'config.json'
+        panes = {}
+        for role, server, draw in [('source', '40', '0x12'), ('debug', '41', '0x13')]:
+            path = root / (role + '_pane')
+            panes[role + '_pane'] = str(path)
+            path.write_text(json.dumps({'server': server, 'draw': draw}))
+        config.write_text(json.dumps(panes))
+        return mock.patch.dict(os.environ, {'IPDB_CONEMU_CONFIG': str(config), 'ConEmuHWND': '0x11',
+                                            'ConEmuServerPID': origin})
+
     def test_conemu_source_handoff_targets_only_the_session_debugger(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            config = root / 'config.json'
-            pane = root / 'debug_pane'
-            config.write_text(json.dumps({'debug_pane': str(pane)}))
-            pane.write_text(json.dumps({'server': '41'}))
+        with self.Session():
             keys = [112, 32, 20320, 'Left', 13]
             input_stream = io.StringIO(json.dumps(keys) + '\n')
             output = io.StringIO()
-            with mock.patch.dict(os.environ, {'IPDB_CONEMU_CONFIG': str(config)}), \
-                    mock.patch('windows_vim.ConEmuMacro', side_effect=[b'OK', b'Yes', b'OK', b'No']) as macro, \
+            with mock.patch('conemu_keys.PaneFocus', return_value=None), \
+                    mock.patch('windows_vim.ConEmuMacro', side_effect=[b'OK;Yes', b'OK;No', b'No']) as macro, \
+                    mock.patch('windows_vim.time.monotonic', side_effect=[0, 0, 1]), \
                     mock.patch('windows_vim.AttachConEmuConsole') as attach, \
                     mock.patch('conemu_keys.WriteConsoleKeys') as write, \
                     mock.patch('sys.stdin', input_stream), mock.patch('sys.stdout', output):
                 windows_vim.FocusConEmuDebugger()
                 with self.assertRaisesRegex(RuntimeError, 'did not focus the debugger'):
                     windows_vim.FocusConEmuDebugger()
-            self.assertEqual(macro.call_args_list, [mock.call('Tab(7,-2)', 41),
-                                                   mock.call('IsConsoleActive', 41)] * 2)
+            self.assertEqual(macro.call_args_list, [mock.call('Tab(7,-2);IsConsoleActive', 41)] * 2 +
+                             [mock.call('IsConsoleActive', 41)])
             attach.assert_called_once_with(41)
             write.assert_called_once_with(keys)
             self.assertEqual(output.getvalue(), 'ready\nforwarded\n')
+
+    def test_target_draw_can_confirm_a_delayed_switch_despite_negative_macro_reply(self):
+        with self.Session('41'), mock.patch('windows_vim.ConEmuMacro', return_value=b'OK;No') as macro, \
+                mock.patch('conemu_keys.PaneFocus', side_effect=['origin', 'origin', 'target']) as focus:
+            self.assertEqual(windows_vim.MoveConEmuPane(0, -1, os.environ['IPDB_CONEMU_CONFIG']), 40)
+        macro.assert_called_once_with('Tab(7,-2);IsConsoleActive', 40)
+        self.assertEqual(focus.call_args_list, [mock.call(0x11, 0x13, 0x12)] * 3)
+
+    def test_retry_moves_relative_to_the_same_session_once(self):
+        with self.Session('41'), mock.patch('windows_vim.ConEmuMacro', return_value=b'No') as macro, \
+                mock.patch('windows_vim.time.monotonic', side_effect=[0, .1, .2]), \
+                mock.patch('conemu_keys.PaneFocus', side_effect=['origin', 'origin', 'origin', 'target']):
+            self.assertEqual(windows_vim.FocusConEmuPane('source'), 40)
+        self.assertEqual(macro.call_args_list, [mock.call('Tab(7,-2);IsConsoleActive', 40),
+                                                mock.call('Split(2,0,-1)', 41)])
+
+    def test_immediate_return_to_origin_does_not_steal_focus_again(self):
+        with self.Session('41'), mock.patch('windows_vim.ConEmuMacro', return_value=b'OK;Yes') as macro, \
+                mock.patch('windows_vim.time.monotonic', side_effect=[0, .1]), \
+                mock.patch('conemu_keys.PaneFocus', return_value='origin'):
+            self.assertIsNone(windows_vim.FocusConEmuPane('source'))
+        macro.assert_called_once_with('Tab(7,-2);IsConsoleActive', 40)
+
+    def test_switching_tabs_cancels_old_focus_and_typeahead(self):
+        with self.Session(), mock.patch('windows_vim.ConEmuMacro', return_value=b'OK;Yes') as macro, \
+                mock.patch('conemu_keys.PaneFocus', side_effect=['origin', 'away', 'away']), \
+                mock.patch('windows_vim.AttachConEmuConsole') as attach, \
+                mock.patch('sys.stdout', new_callable=io.StringIO) as output:
+            windows_vim.FocusConEmuDebugger()
+            windows_vim.FocusConEmuDebugger()
+        macro.assert_called_once_with('Tab(7,-2);IsConsoleActive', 41)
+        self.assertEqual(output.getvalue(), 'cancelled\ncancelled\n')
+        attach.assert_not_called()
+
+    def test_mismatched_session_cannot_activate_a_console(self):
+        with self.Session('99'), mock.patch('windows_vim.ConEmuMacro') as macro:
+            with self.assertRaisesRegex(RuntimeError, 'session'):
+                windows_vim.FocusConEmuPane('source')
+        macro.assert_not_called()
 
     @unittest.skipUnless(shutil.which('vim'), 'System Vim required')
     def test_vim_sends_typeahead_only_after_leaving_the_last_source_window(self):
@@ -58,6 +107,9 @@ print('forwarded', flush=True)
 ''', encoding='ascii')
             driver = root / 'driver.vim'
             driver.write_text(r'''
+let g:multi_cursor_normal_maps = {'d': 1}
+let g:multi_cursor_visual_maps = {'i': 1}
+let g:multi_cursor_quit_key = "\<Esc>"
 execute 'source ' . fnameescape($IPDB_BRIDGE)
 set nosplitbelow
 call setline(1, 'SOURCE')
@@ -72,11 +124,33 @@ call feedkeys("p 4\<BS>42\<Left>\<Right>\<CR>", 't')
 call IpdbWindowMove('j')
 call assert_equal('SOURCE', getline(1))
 call assert_equal(previous_change, b:changedtick)
+call rename($IPDB_TEST_ROOT . '/keys', $IPDB_TEST_ROOT . '/normal')
+
+" Model a two-cursor replay. Neither copy may switch until the plugin exits.
+doautocmd User MultipleCursorsPre
+call assert_true(has_key(g:multi_cursor_normal_maps, "\<C-w>"))
+call assert_true(has_key(g:multi_cursor_visual_maps, "\<C-w>"))
+call assert_equal(1, g:multi_cursor_normal_maps.d)
+call assert_match('IpdbWindowMove', maparg("\<C-w>j", 'x'))
+for cursor in [1, 2]
+  call feedkeys("p 42\<CR>\<Plug>", 't')
+  call IpdbWindowMove('j')
+  call assert_equal("\<Plug>", getchar(0))
+endfor
+sleep 20m
+call assert_equal(27, getchar(0))
+call assert_false(filereadable($IPDB_TEST_ROOT . '/keys'))
+doautocmd User MultipleCursorsPost
+call assert_equal(23, getchar(0))
+call assert_equal(char2nr('j'), getchar(0))
+call IpdbWindowMove('j')
+call assert_equal('SOURCE', getline(1))
+call assert_equal(previous_change, b:changedtick)
 call writefile(v:errors, $IPDB_TEST_ROOT . '/errors')
 qa!
 ''', encoding='ascii')
             env = dict(os.environ, HOME=directory, USERPROFILE=directory, IPDB_TMUX_SOCKET='',
-                       IPDB_TEST_ROOT=root.as_posix(), ConEmuServerPID='40',
+                       IPDB_TEST_ROOT=root.as_posix(), ConEmuServerPID='40', IPDB_CONEMU_CONFIG='session.json',
                        IPDB_CONEMU_HELPER=helper.as_posix(), IPDB_CONEMU_PYTHON=sys.executable,
                        IPDB_CONEMU_LAUNCHER=helper.as_posix(), IPDB_VIM_CLOSE='',
                        IPDB_VIM_READY=(root / 'ready').as_posix(), IPDB_VIM_STATE=(root / 'state').as_posix(),
@@ -86,8 +160,9 @@ qa!
                                     stderr=subprocess.PIPE, timeout=15)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual((root / 'errors').read_text(), '')
-            self.assertEqual(json.loads((root / 'keys').read_text()),
+            self.assertEqual(json.loads((root / 'normal').read_text()),
                              [112, 32, 52, 8, 52, 50, 'Left', 'Right', 13])
+            self.assertEqual(json.loads((root / 'keys').read_text()), [112, 32, 52, 50, 13])
 
     def test_terminal_command_uses_config_not_debuggee_shell_text(self):
         command = windows_vim.TerminalCommand('wt.exe', 'ipdb-test', 'C:/space dir/config.json')
@@ -152,7 +227,7 @@ qa!
         @contextmanager
         def Navigation(environment, switch, resize):
             steps.append('listen')
-            self.assertIs(switch, windows_vim.ConEmuMacro)
+            switch(0, -1)
             resize('+', 5)
             environment[PROMPT_EVENT] = 'session-event'
             try:
@@ -175,11 +250,13 @@ qa!
             with mock.patch('sys.stdin.isatty', return_value=True), mock.patch('sys.stdout.isatty', return_value=True), \
                     mock.patch('sys.stderr.isatty', return_value=True), mock.patch('windows_vim.ConfirmConEmuSplit'), \
                     mock.patch('conemu_keys.RuntimeNavigation', side_effect=Navigation), \
+                    mock.patch('windows_vim.FocusConEmuPane') as focus, \
                     mock.patch('windows_vim.ResizeConEmu') as resize, \
                     mock.patch('windows_vim.subprocess.Popen', side_effect=RunDebugger), \
                     mock.patch('source_vim.WaitForDebugger', return_value=0), mock.patch('builtins.input', return_value=''):
                 self.assertEqual(windows_vim.Debug(config), 0)
             resize.assert_called_once_with('+', 5, config_path=config['config_path'])
+            focus.assert_called_once_with('source', config['config_path'])
         self.assertEqual(steps, ['listen', 'run', 'stop'])
 
     def test_windows_waits_for_session_when_worker_is_unknown_or_debugger_is_alive(self):

@@ -10,6 +10,43 @@ import threading
 import time
 
 
+def CheckSingleThread():
+    if threading.current_thread() is not threading.main_thread():
+        raise ValueError('Checkpoints require the main thread')
+    from IPython import get_ipython
+    shell = get_ipython()
+    history = getattr(shell, 'history_manager', None)
+    worker = getattr(history, 'save_thread', None)
+    if worker is not None and worker.is_alive():
+        worker.stop()
+        # On older CPython, join can finish as the Python thread state is
+        # deleted, before Linux removes the terminating native task.
+        deadline = time.monotonic() + 0.1
+        while (threading.active_count() == 1
+               and len(os.listdir('/proc/self/task')) > 1
+               and time.monotonic() < deadline):
+            time.sleep(0.002)
+    if history is not None:
+        history.enabled = False
+    if threading.active_count() != 1 or len(os.listdir('/proc/self/task')) != 1:
+        raise ValueError('Checkpoint refused: other Python or native threads are active')
+    sys.stdout.flush()
+    sys.stderr.flush()
+
+
+def PublishRestore(debugger, number):
+    debugger.message('Restored checkpoint {}'.format(number))
+    timing = getattr(debugger, '_portable_timing', None)
+    if timing is not None:
+        from function_timing import UpdateTimingReport
+        # Restored counters may precede the saved report on disk.
+        # Publish the restored branch without overwriting its source branch.
+        timing.report = None
+        timing.report_error = None
+        UpdateTimingReport(debugger, timing, allow_empty=True, announce=True)
+    debugger.print_stack_entry(debugger.stack[debugger.curindex])
+
+
 class Checkpoints:
     def __init__(self):
         self.directory = None
@@ -73,27 +110,7 @@ class Checkpoints:
             raise ValueError('This session has no checkpoint supervisor. Launch the script with ./ipdb.sh or ./ipdbVim.sh.')
         if len(self.entries) >= 8:
             raise ValueError('At most 8 live checkpoints; delete one first')
-        if threading.current_thread() is not threading.main_thread():
-            raise ValueError('Checkpoints require the main thread')
-        from IPython import get_ipython
-        shell = get_ipython()
-        history = getattr(shell, 'history_manager', None)
-        worker = getattr(history, 'save_thread', None)
-        if worker is not None and worker.is_alive():
-            worker.stop()
-            # On older CPython, join can finish as the Python thread state is
-            # deleted, before Linux removes the terminating native task.
-            deadline = time.monotonic() + 0.1
-            while (threading.active_count() == 1
-                   and len(os.listdir('/proc/self/task')) > 1
-                   and time.monotonic() < deadline):
-                time.sleep(0.002)
-        if history is not None:
-            history.enabled = False
-        if threading.active_count() != 1 or len(os.listdir('/proc/self/task')) != 1:
-            raise ValueError('Checkpoint refused: other Python or native threads are active')
-        sys.stdout.flush()
-        sys.stderr.flush()
+        CheckSingleThread()
         registry = self.Read()
         number = registry['next_id']
         address = os.path.join(self.directory, str(number) + '.sock')
@@ -147,16 +164,7 @@ class Checkpoints:
                 listener.close()
                 signal.signal(signal.SIGINT, previous)
                 signal.signal(signal.SIGCHLD, child_signal)
-                debugger.message('Restored checkpoint {}'.format(number))
-                timing = getattr(debugger, '_portable_timing', None)
-                if timing is not None:
-                    from function_timing import UpdateTimingReport
-                    # Restored counters may precede the saved report on disk.
-                    # Publish the restored branch without overwriting its source branch.
-                    timing.report = None
-                    timing.report_error = None
-                    UpdateTimingReport(debugger, timing, allow_empty=True, announce=True)
-                debugger.print_stack_entry(debugger.stack[debugger.curindex])
+                PublishRestore(debugger, number)
                 return
 
     def Restart(self, number):
